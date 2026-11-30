@@ -28,3 +28,33 @@
 - `~/.gemini` 和 `~/AgentKB` 只读；不改 Antigravity 的设置，不装 skill
 - 要观察追加时，可以在临时目录用 CLI 开一个测试会话说两三句，报告里写明会话 ID
 - 报告和仓库里只写结构、字段名、数量，不抄会话原文
+
+## 4. leader 对调查的决定（2026-11-30，看过 `P10-survey.md`）
+
+| # | 决定 |
+|---|---|
+| 1 | 第一版**只备份 `transcript_full.jsonl`**。`steps/*/output.txt` 不备份：只影响 16 处工具输出的中间部分，搜索和笔记用不到，而且会让一个会话对应多个文件。以后真需要再加 |
+| 2 | **桌面版一起接入**，两个根目录同一套代码 |
+| 3 | **可以只读**打开 `conversation_summaries.db` 取标题、工作目录、`agent_name`：用只读 + `immutable` 或先复制再读；打不开、被锁、表结构变了都跳过，不能让收集失败。取到的值存进我们自己的库，备份恢复后不再依赖它 |
+| 4 | `research` 子会话当**独立会话**，标成子会话（`is_subagent`），用 `agent_name` 做标题前缀；不解析父会话的 db |
+| 5 | skill 目录在设计阶段**实测决定**：执行 AI 可以在候选目录各放一个临时测试 skill，用 CLI 和桌面版各确认一次谁能看到，测完删掉。**不改 Antigravity 的权限设置**，第一次调命令时让用户确认一次 |
+| 6 | 测试会话 `7c44d2f5…` **先留着**，接入后当验收数据用，验收完由用户在 App 里删 |
+
+另外：
+- 格式没有官方文档：认不出的行和字段跳过并计数，不报错；`unknown_types` 照现有做法记下
+- 所有会话的文件都叫 `transcript_full.jsonl`，备份路径必须带会话 ID；`dedupe`、`merge`、`restore`、`shrink` 里按文件名推会话的地方都要核对
+- Windows 用户暂时不用 Antigravity：代码要能在 Windows 编译、测试通过，目录不存在就跳过；不出 Windows 包
+- 版本号 0.9.0
+
+## 5. 步骤 2：设计 `docs/agent-kb/P10-design.md` 【检查点】
+
+一页半以内：
+
+1. 数据流：发现 → 备份 → 索引（接着读）→ 消息怎么映射（第 2 节那几种 `type`，思考、工具调用、工具结果分别怎么存）→ 标题、工作目录、时间
+2. 和现有模块的接口：`discover`、`mirror`、`sync`、`dedupe`、`merge`、`restore`、`shrink`、`export`、`digest`、语义分块、`--kb-show`、`--kb-search` 的续聊命令；哪些要改、怎么改；要不要动 schema
+3. App 里怎么打开备份的 Antigravity 会话
+4. skill：实测结果（哪个目录 CLI 和桌面版都能看到）、Antigravity 版 skill 的差异、安装/状态/卸载
+5. 测试清单；在真实数据副本（临时 HOME，仓库外，做完删除）上怎么验
+6. 要 leader 决定的事
+
+写完提交推送，**停下**。真实 `~/AgentKB` 只读；`~/.gemini` 只允许放和删测试 skill。
