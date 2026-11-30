@@ -1,0 +1,9 @@
+docs/agent-kb/P10-acceptance.md
+  ai_agent 1-29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.11",
+  "base_commit_sha": "7bd34a31ee926467b1b0e1039e1da3f6c2e640b0",
+  "prompts": {}
+}
