@@ -1,0 +1,19 @@
+src-tauri/src/providers/antigravity_cli.rs
+  s_671b822990bcae::t_355fb5ca354dda 925-940
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.11",
+  "base_commit_sha": "64bae39b01ad1e84754450da18cbf4cca223866a",
+  "prompts": {},
+  "sessions": {
+    "s_671b822990bcae": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e710b70a-de2e-4c86-a60f-e568a4b56ca7",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "moqing <moqing@tsign.cn>"
+    }
+  }
+}
