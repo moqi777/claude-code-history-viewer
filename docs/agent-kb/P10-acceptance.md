@@ -23,7 +23,8 @@
 
 ## 3. 待办
 
-- [ ] 用户批准后安装到 `/Applications`，装好后在设置页更新 Claude、Codex 的 skill，安装 Antigravity 的 skill
+- [x] 2026-12-01 用户批准后安装：App 已退出且库无人占用，换上后签名通过、和包逐字节相同；收集一次 ok、0 错误、新收 12 个会话（含 11 个 Antigravity），2.2 秒；库升 v7，留 `kb.db.pre-v7-20261130T183444Z`；"电池 耗电"21 个命中照旧，Antigravity 会话能搜到并给出 `agy -r`。已删旧 App 和 `src-tauri/target`（1.7 GB）
+- [ ] 用户在设置页更新 Claude、Codex 的 skill，安装 Antigravity 的 skill
 - [ ] 在 Antigravity 里问一个以前的问题，确认它通过 skill 搜到（第一次调命令时点确认）
 - [ ] Windows 步骤（报告第 4 节四项实测）
 - [ ] 验收完删测试会话 `7c44d2f5…`
