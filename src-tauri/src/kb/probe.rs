@@ -28,11 +28,13 @@ pub fn probe_sources(config: &KbConfig) -> Vec<SourceProbe> {
     let mut all_on = config.clone();
     all_on.sources.claude.enabled = true;
     all_on.sources.codex.enabled = true;
+    all_on.sources.antigravity.enabled = true;
     let roots = SourceRoots::resolve(&all_on);
     let found = discover::discover(&roots, &config.exclude_prefixes);
     [
         (Source::Claude, &roots.claude),
         (Source::Codex, &roots.codex),
+        (Source::Antigravity, &roots.antigravity),
     ]
     .into_iter()
     .map(|(source, root)| {
@@ -40,7 +42,10 @@ pub fn probe_sources(config: &KbConfig) -> Vec<SourceProbe> {
         SourceProbe {
             source: source.as_str(),
             root: root.as_ref().map(|p| p.display().to_string()),
-            exists: root.as_ref().is_some_and(|p| p.is_dir()),
+            exists: root.as_ref().is_some_and(|p| match source {
+                Source::Antigravity => super::config::antigravity_present(p),
+                Source::Claude | Source::Codex => p.is_dir(),
+            }),
             sessions: files.clone().count() as u64,
             bytes: files.map(|f| f.size).sum(),
         }
@@ -143,7 +148,7 @@ pub fn test_data_dir(path: &Path, roots: &SourceRoots) -> DataDirReport {
         report.error = Some("not_absolute".into());
         return report;
     }
-    for root in [&roots.claude, &roots.codex].into_iter().flatten() {
+    for root in &roots.source_dirs() {
         if path.starts_with(root) || root.starts_with(path) {
             report.overlaps_source = Some(root.display().to_string());
             return report;
@@ -329,6 +334,7 @@ mod tests {
         let roots = SourceRoots {
             claude: Some(source.clone()),
             codex: None,
+            antigravity: None,
         };
         assert!(test_data_dir(&source.join("kb"), &roots)
             .overlaps_source

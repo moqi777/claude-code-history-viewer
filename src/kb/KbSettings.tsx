@@ -15,7 +15,7 @@ import {
 import { kbApi } from "./api";
 import { Field, IntervalField, MirrorField, SourcesField, VerdictLine } from "./fields";
 import { DigestField } from "./KbDigestField";
-import { digestValid, excludesValid, packOf, packValid, parseExcludes } from "./logic";
+import { anySourceEnabled, digestValid, excludesValid, packOf, packValid, parseExcludes } from "./logic";
 import { BackupFolderLine, RestoreField } from "./KbRestore";
 import { SkillField } from "./SkillField";
 import { SemanticField } from "./KbSemantic";
@@ -86,7 +86,7 @@ export const KbSettings = () => {
     candidate.interval_secs >= 60 &&
     digestValid(candidate.digest) &&
     packValid(packOf(candidate)) &&
-    (candidate.sources.claude.enabled || candidate.sources.codex.enabled) &&
+    anySourceEnabled(candidate) &&
     (!mirrorChanged || mirrorOk);
 
   const save = useCallback(async () => {

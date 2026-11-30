@@ -12,6 +12,7 @@ import { useTest } from "./useTest";
 const TOOL_KEY: Record<KbSkillTarget, string> = {
   claude: "kb.skill.tool.claude",
   codex: "kb.skill.tool.codex",
+  antigravity: "kb.skill.tool.antigravity",
 };
 
 const statusText = (s: KbSkillStatus, t: (key: string) => string): string => {

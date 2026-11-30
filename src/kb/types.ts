@@ -1,6 +1,8 @@
 import type { ClaudeSession } from "@/types";
 
-export type KbSource = "claude" | "codex";
+export type KbSource = "claude" | "codex" | "antigravity";
+/** Every source, in display order. */
+export const KB_SOURCES: readonly KbSource[] = ["claude", "codex", "antigravity"];
 /** `elsewhere`: imported from another device; its source file was never on this computer. */
 export type KbSourceStatus = "present" | "deleted" | "elsewhere";
 
@@ -189,7 +191,8 @@ export interface KbConfig {
   data_dir: string;
   interval_secs: number;
   schedule_enabled: boolean;
-  sources: { claude: KbSourceConfig; codex: KbSourceConfig };
+  /** `antigravity` is missing in configs written before 0.9.0 (the backend fills it in). */
+  sources: { claude: KbSourceConfig; codex: KbSourceConfig; antigravity: KbSourceConfig };
   exclude_prefixes: string[];
   /** Working directories whose sessions stay backed up but are not searched or listed. */
   exclude_cwd_prefixes: string[];
@@ -450,7 +453,7 @@ export type KbSearchOutcome =
 // Agent skill
 // ---------------------------------------------------------------------------
 
-export type KbSkillTarget = "claude" | "codex";
+export type KbSkillTarget = "claude" | "codex" | "antigravity";
 
 export interface KbSkillStatus {
   target: KbSkillTarget;

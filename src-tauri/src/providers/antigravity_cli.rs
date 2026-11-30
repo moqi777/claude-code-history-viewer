@@ -29,6 +29,7 @@
 //! `conversations/<uuid>.db` protobuf SQLite, `implicit/*.pb`,
 //! per-conversation markdown, `scratch/`) are intentionally NOT parsed.
 
+use super::antigravity_steps::{self, Step, StepKind, ToolPairing};
 use crate::models::{ClaudeMessage, ClaudeProject, ClaudeSession};
 use crate::utils::{build_provider_message, is_symlink, search_json_value_case_insensitive};
 use chrono::{DateTime, Utc};
@@ -99,12 +100,52 @@ pub fn load_sessions(workspace: &str) -> Result<Vec<ClaudeSession>, String> {
 /// True when `session_path` is a valid CLI session directory under the
 /// default root — used by the shared provider to route `load_messages`.
 pub(crate) fn owns_session_path(session_path: &str) -> bool {
-    default_root().is_some_and(|root| validate_session_dir(&root, session_path).is_ok())
+    backed_up_transcript(session_path).is_some()
+        || default_root().is_some_and(|root| validate_session_dir(&root, session_path).is_ok())
 }
 
 pub fn load_messages(session_path: &str) -> Result<Vec<ClaudeMessage>, String> {
+    if let Some(file) = backed_up_transcript(session_path) {
+        return load_backed_up_transcript(&file);
+    }
     let root = default_root().ok_or("Antigravity CLI root not found")?;
     load_messages_from_root(&root, session_path)
+}
+
+/// A transcript `AgentKB` backed up (desktop or CLI), given as the file
+/// itself: plain, compressed by `AgentKB` (`.packed.zst`) or renamed by an
+/// import. Only files below the backup's Antigravity folder qualify.
+fn backed_up_transcript(session_path: &str) -> Option<PathBuf> {
+    let path = Path::new(session_path);
+    if !path.is_absolute() || is_symlink(path) {
+        return None;
+    }
+    let path = crate::commands::session::stored::existing(path);
+    if !path.is_file() {
+        return None;
+    }
+    let plain = path.extension().is_some_and(|e| e == "jsonl");
+    if !(plain || crate::commands::session::stored::is_packed(&path)) {
+        return None;
+    }
+    let canonical = path.canonicalize().ok()?;
+    crate::kb::paths::antigravity_mirror_roots_canonical()
+        .iter()
+        .any(|root| canonical.starts_with(root))
+        .then_some(canonical)
+}
+
+fn load_backed_up_transcript(file: &Path) -> Result<Vec<ClaudeMessage>, String> {
+    let conversation_id = antigravity_steps::conversation_id_of(file)
+        .ok_or("Antigravity backup path has no conversation directory")?;
+    let bytes = crate::commands::session::stored::read_all(file)
+        .map_err(|e| format!("Failed to read Antigravity backup: {e}"))?;
+    let fallback_ts = file_modified_iso(file).unwrap_or_default();
+    Ok(parse_transcript_bytes(
+        &bytes,
+        &conversation_id,
+        &fallback_ts,
+    ))
 }
 
 /// Content search across CLI transcripts. Tolerant: errors degrade to an
@@ -328,10 +369,11 @@ fn non_empty_str(value: Option<&Value>) -> Option<String> {
 }
 
 fn transcript_path(session_dir: &Path) -> PathBuf {
+    let [generated, logs] = antigravity_steps::TRANSCRIPT_DIR;
     session_dir
-        .join(".system_generated")
-        .join("logs")
-        .join("transcript_full.jsonl")
+        .join(generated)
+        .join(logs)
+        .join(antigravity_steps::TRANSCRIPT_FILE)
 }
 
 /// `brain/<uuid>` directories that carry a readable full transcript.
@@ -422,28 +464,40 @@ fn parse_transcript(path: &Path, conversation_id: &str, fallback_ts: &str) -> Ve
     if is_symlink(path) || !path.is_file() {
         return Vec::new();
     }
-    let Ok(content) = fs::read_to_string(path) else {
+    let Ok(content) = fs::read(path) else {
         return Vec::new();
     };
+    parse_transcript_bytes(&content, conversation_id, fallback_ts)
+}
 
+/// The same for transcript bytes already read (e.g. an `AgentKB` backup,
+/// which may be stored compressed).
+fn parse_transcript_bytes(
+    content: &[u8],
+    conversation_id: &str,
+    fallback_ts: &str,
+) -> Vec<ClaudeMessage> {
     let mut messages = Vec::new();
     let mut last_ts = fallback_ts.to_string();
+    let mut pairing = ToolPairing::default();
 
-    for (line_idx, line) in content.lines().enumerate() {
-        if line.trim().is_empty() {
+    for (line_idx, line) in content.split(|b| *b == b'\n').enumerate() {
+        if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        let Ok(rec) = serde_json::from_str::<Value>(line) else {
+        let Some(step) = antigravity_steps::parse_step(line) else {
             continue;
         };
-        if let Some(ts) = rec
-            .get("created_at")
-            .and_then(Value::as_str)
-            .and_then(parse_iso)
-        {
+        if let Some(ts) = step.created_at.as_deref().and_then(parse_iso) {
             last_ts = ts;
         }
-        if let Some(message) = convert_step(&rec, conversation_id, line_idx as u64, &last_ts) {
+        if let Some(message) = convert_step(
+            &step,
+            &mut pairing,
+            conversation_id,
+            line_idx as u64,
+            &last_ts,
+        ) {
             messages.push(message);
         }
     }
@@ -451,89 +505,115 @@ fn parse_transcript(path: &Path, conversation_id: &str, fallback_ts: &str) -> Ve
     messages
 }
 
-/// Map one step record to a viewer message, per the documented step shapes:
-/// - `USER_EXPLICIT` / `USER_INPUT` with content → user
-/// - `MODEL` with content → assistant; a non-`PLANNER_RESPONSE` step type
-///   (e.g. `SEARCH_WEB`) is kept visible as a `tool_use` block
-/// - `CONVERSATION_HISTORY` / `SYSTEM` → skip (replay/context, not turns)
-/// - content-less steps (thinking-only / tool-call-only) → skip
-/// - unknown `source` values → skip, never error (format is best-effort)
+/// Map one step to a viewer message:
+/// - `USER_INPUT` / `USER_EXPLICIT` with content → user text
+/// - `PLANNER_RESPONSE` → assistant: its text, then one `tool_use` block per
+///   tool call (real tool name and arguments)
+/// - `GENERIC` → the output of the call it answers (`tool_result`, paired by
+///   position with [`ToolPairing`], the same rule `AgentKB` indexes with)
+/// - any other `MODEL` step with content → kept visible as a `tool_use`
+///   marker named after the step type, followed by its text
+/// - `SYSTEM` steps, bookkeeping types, unknown sources → skipped
 fn convert_step(
-    rec: &Value,
+    step: &Step,
+    pairing: &mut ToolPairing,
     conversation_id: &str,
     line_idx: u64,
     timestamp: &str,
 ) -> Option<ClaudeMessage> {
-    let source = rec.get("source").and_then(Value::as_str).unwrap_or("");
-    let step_type = rec.get("type").and_then(Value::as_str).unwrap_or("");
-
-    if step_type == "CONVERSATION_HISTORY" || source == "SYSTEM" {
+    let step_index = step.step_index.unwrap_or(line_idx);
+    let uuid = format!("{conversation_id}-step-{step_index}");
+    let call_ids = if step.kind() == StepKind::Planner && !step.tool_calls.is_empty() {
+        pairing.calls(step_index, step.tool_calls.len())
+    } else {
+        Vec::new()
+    };
+    if step.source == "SYSTEM" {
         return None;
     }
-    let content = rec
-        .get("content")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|content| !content.is_empty())?;
-
-    let step_index = rec
-        .get("step_index")
-        .and_then(Value::as_u64)
-        .unwrap_or(line_idx);
-    let uuid = format!("{conversation_id}-step-{step_index}");
-
-    if source == "USER_EXPLICIT" || step_type == "USER_INPUT" {
-        return Some(build_provider_message(
+    let message = |kind: &str, blocks: Value| {
+        build_provider_message(
             PROVIDER_ID,
-            uuid,
+            uuid.clone(),
             conversation_id,
             timestamp.to_string(),
-            "user",
-            Some("user"),
-            Some(json!([{ "type": "text", "text": content }])),
-            None,
-        ));
-    }
-
-    if source == "MODEL" {
-        let blocks = if step_type.is_empty() || step_type == "PLANNER_RESPONSE" {
-            json!([{ "type": "text", "text": content }])
-        } else {
-            // Keep the raw step type visible for non-planner model steps
-            // (e.g. SEARCH_WEB) — rendered as a tool_use marker before the
-            // step's text payload.
-            json!([
-                {
-                    "type": "tool_use",
-                    "id": format!("{uuid}-tool"),
-                    "name": step_type,
-                    "input": {}
-                },
-                { "type": "text", "text": content }
-            ])
-        };
-        return Some(build_provider_message(
-            PROVIDER_ID,
-            uuid,
-            conversation_id,
-            timestamp.to_string(),
-            "assistant",
-            Some("assistant"),
+            kind,
+            Some(kind),
             Some(blocks),
             None,
-        ));
-    }
+        )
+    };
 
-    None
+    match step.kind() {
+        StepKind::UserInput => {
+            let content = step.text()?.trim();
+            Some(message(
+                "user",
+                json!([{ "type": "text", "text": content }]),
+            ))
+        }
+        StepKind::Planner => {
+            let mut blocks = Vec::new();
+            if let Some(text) = step.text() {
+                blocks.push(json!({ "type": "text", "text": text.trim() }));
+            }
+            for (call, id) in step.tool_calls.iter().zip(&call_ids) {
+                blocks.push(json!({
+                    "type": "tool_use",
+                    "id": format!("{conversation_id}-call-{id}"),
+                    "name": call.name,
+                    "input": call.args,
+                }));
+            }
+            (!blocks.is_empty()).then(|| message("assistant", Value::Array(blocks)))
+        }
+        StepKind::ToolOutput => {
+            let answers = pairing.output();
+            let text = step.text()?;
+            let tool_use_id = answers.map_or_else(
+                || format!("{uuid}-output"),
+                |id| format!("{conversation_id}-call-{id}"),
+            );
+            Some(message(
+                "user",
+                json!([{
+                    "type": "tool_result",
+                    "tool_use_id": tool_use_id,
+                    "content": text,
+                    "is_error": step.is_error(),
+                }]),
+            ))
+        }
+        StepKind::Bookkeeping => None,
+        StepKind::Unknown => {
+            if step.source != "MODEL" {
+                return None;
+            }
+            let content = step.text()?.trim();
+            // Keep the raw step type visible for unknown model steps (e.g.
+            // SEARCH_WEB) — rendered as a tool_use marker before its text.
+            Some(message(
+                "assistant",
+                json!([
+                    {
+                        "type": "tool_use",
+                        "id": format!("{uuid}-tool"),
+                        "name": step.kind_raw,
+                        "input": {}
+                    },
+                    { "type": "text", "text": content }
+                ]),
+            ))
+        }
+    }
 }
 
 fn first_user_text(messages: &[ClaudeMessage]) -> Option<String> {
     messages
         .iter()
-        .find(|message| message.message_type == "user")
-        .and_then(|message| message.content.as_ref())
-        .and_then(Value::as_array)
-        .and_then(|blocks| {
+        .filter(|message| message.message_type == "user")
+        .filter_map(|message| message.content.as_ref().and_then(Value::as_array))
+        .find_map(|blocks| {
             blocks
                 .iter()
                 .find_map(|block| block.get("text").and_then(Value::as_str))
@@ -790,6 +870,56 @@ mod tests {
         assert_eq!(blocks[1]["type"], "text");
         assert_eq!(blocks[1]["text"], "searched the docs");
         assert!(messages[2].timestamp.starts_with("2026-06-21T10:00:10"));
+    }
+
+    #[test]
+    fn tool_calls_show_their_real_name_and_arguments_and_outputs_answer_them() {
+        let temp = TempDir::new().expect("temp dir");
+        let root = cli_root(&temp);
+        write_transcript(
+            &root,
+            "conv-tools",
+            &[
+                r#"{"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "content": "count the lines", "created_at": "2026-11-30T13:28:08Z"}"#,
+                r#"{"step_index": 1, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE", "content": "notice"}"#,
+                r#"{"step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Reading both.", "tool_calls": [{"name": "read_file", "args": {"Path": "/a.txt"}}, {"name": "run_command", "args": {"CommandLine": "wc -l b.txt"}}]}"#,
+                r#"{"step_index": 3, "source": "MODEL", "type": "GENERIC", "status": "DONE", "content": "1: a"}"#,
+                r#"{"step_index": 4, "source": "MODEL", "type": "GENERIC", "status": "ERROR", "content": "no such file"}"#,
+                r#"{"step_index": 5, "source": "MODEL", "type": "GENERIC", "status": "DONE", "content": "an output nobody asked for"}"#,
+                r#"{"step_index": 6, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "content": "One line."}"#,
+            ],
+        );
+        let session_dir = root.join(BRAIN_DIR).join("conv-tools");
+        let messages =
+            load_messages_from_root(&root, &session_dir.to_string_lossy()).expect("load messages");
+        let kinds: Vec<&str> = messages.iter().map(|m| m.message_type.as_str()).collect();
+        assert_eq!(
+            kinds,
+            ["user", "assistant", "user", "user", "user", "assistant"]
+        );
+
+        let call = messages[1].content.as_ref().unwrap();
+        assert_eq!(call[0]["text"], "Reading both.");
+        assert_eq!(call[1]["type"], "tool_use");
+        assert_eq!(call[1]["name"], "read_file");
+        assert_eq!(call[1]["input"]["Path"], "/a.txt");
+        assert_eq!(call[2]["name"], "run_command");
+        assert_eq!(call[2]["input"]["CommandLine"], "wc -l b.txt");
+
+        let first = &messages[2].content.as_ref().unwrap()[0];
+        assert_eq!(first["type"], "tool_result");
+        assert_eq!(
+            first["tool_use_id"], call[1]["id"],
+            "first output answers the first call"
+        );
+        assert_eq!(first["content"], "1: a");
+        assert_eq!(first["is_error"], false);
+        let second = &messages[3].content.as_ref().unwrap()[0];
+        assert_eq!(second["tool_use_id"], call[2]["id"]);
+        assert_eq!(second["is_error"], true);
+        let extra = &messages[4].content.as_ref().unwrap()[0];
+        assert_ne!(extra["tool_use_id"], call[1]["id"]);
+        assert_ne!(extra["tool_use_id"], call[2]["id"]);
     }
 
     #[test]

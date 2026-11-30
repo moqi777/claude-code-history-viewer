@@ -34,6 +34,7 @@ use serde_json::Value;
 use super::text::is_injected_user_text;
 use crate::kb::redact::redact;
 use crate::kb::Source;
+use crate::providers::antigravity_steps::{self, StepKind, ToolPairing};
 
 /// User / assistant text kept per message.
 pub const CAP_BODY: usize = 16 * 1024;
@@ -146,6 +147,9 @@ pub struct Extractor {
     next_seq: u64,
     turn: Turn,
     kb_calls: Vec<String>,
+    /// Antigravity: which tool call the next tool output answers.
+    #[serde(default)]
+    tool_pairing: ToolPairing,
     /// True while this extractor started from byte 0 and therefore holds the
     /// complete set; the commit then replaces whatever the file had stored.
     #[serde(skip)]
@@ -262,6 +266,31 @@ fn summarise_input(input: &Value) -> String {
     }
 }
 
+/// Antigravity tool arguments use their own (capitalised) names.
+fn summarise_antigravity_args(args: &Value) -> String {
+    const KEYS: [&str; 9] = [
+        "CommandLine",
+        "Path",
+        "AbsolutePath",
+        "TargetFile",
+        "SearchPath",
+        "Query",
+        "query",
+        "Url",
+        "url",
+    ];
+    let parts: Vec<String> = KEYS
+        .iter()
+        .filter_map(|k| args.get(*k).and_then(Value::as_str))
+        .map(|s| s[..floor_boundary(s, 400)].to_string())
+        .collect();
+    if parts.is_empty() {
+        summarise_input(args)
+    } else {
+        parts.join(" ")
+    }
+}
+
 fn blocks_text(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
@@ -356,6 +385,7 @@ impl Extractor {
                 match source {
                     Source::Claude => self.claude_line(line, off),
                     Source::Codex => self.codex_line(line, off),
+                    Source::Antigravity => self.antigravity_line(line, off),
                 }
             }
             start = end + 1;
@@ -562,6 +592,64 @@ impl Extractor {
                 );
             }
             _ => {}
+        }
+    }
+
+    // ----- Antigravity ----------------------------------------------------
+
+    fn antigravity_line(&mut self, raw: &[u8], off: u64) {
+        let Some(step) = antigravity_steps::parse_step(raw) else {
+            return;
+        };
+        let key = step.step_index.map(|i| format!("step-{i}"));
+        let at = At {
+            off,
+            ts: step.created_at.as_deref(),
+            key: key.as_deref(),
+        };
+        match step.kind() {
+            StepKind::UserInput => {
+                if let Some(text) = step.text() {
+                    self.prompt(&at, text);
+                }
+            }
+            StepKind::Planner => {
+                if let Some(text) = step.text() {
+                    self.event(&at, Event::AssistantText(text));
+                }
+                if step.tool_calls.is_empty() {
+                    return;
+                }
+                let ids = self
+                    .tool_pairing
+                    .calls(step.step_index.unwrap_or(off), step.tool_calls.len());
+                for (call, id) in step.tool_calls.iter().zip(&ids) {
+                    let text = format!("{} {}", call.name, summarise_antigravity_args(&call.args));
+                    self.event(
+                        &at,
+                        Event::ToolUse {
+                            call_id: Some(id),
+                            text: &text,
+                            command: antigravity_steps::command_line(call).unwrap_or(""),
+                            skill_is_kb: false,
+                        },
+                    );
+                }
+            }
+            StepKind::ToolOutput => {
+                let answers = self.tool_pairing.output();
+                if let Some(text) = step.text() {
+                    self.event(
+                        &at,
+                        Event::ToolResult {
+                            call_id: answers.as_deref(),
+                            text,
+                            is_error: step.is_error(),
+                        },
+                    );
+                }
+            }
+            StepKind::Bookkeeping | StepKind::Unknown => {}
         }
     }
 
@@ -1081,6 +1169,125 @@ mod tests {
         ]
         .concat();
         assert_eq!(run(Source::Codex, &[chunk]).len(), 0);
+    }
+
+    // ----- Antigravity ----------------------------------------------------
+
+    fn ag(step: u64, kind: &str, extra: Value) -> String {
+        let mut line = json!({
+            "step_index": step,
+            "source": if kind == "USER_INPUT" { "USER_EXPLICIT" } else { "MODEL" },
+            "type": kind,
+            "status": "DONE",
+            "created_at": format!("2026-11-30T13:27:{step:02}Z"),
+        });
+        if let (Some(map), Value::Object(more)) = (line.as_object_mut(), extra) {
+            map.extend(more);
+        }
+        line.to_string() + "\n"
+    }
+
+    #[test]
+    fn antigravity_steps_become_messages_and_outputs_answer_their_calls() {
+        let parts = [
+            ag(0, "USER_INPUT", json!({"content": "为什么解析失败"})),
+            ag(
+                1,
+                "SYSTEM_MESSAGE",
+                json!({"source": "SYSTEM", "content": "[Notice] stopped"}),
+            ),
+            ag(
+                2,
+                "PLANNER_RESPONSE",
+                json!({"thinking": "不该被存下来", "tool_calls": [
+                    {"name": "read_file", "args": {"Path": "/p/parser.rs"}},
+                    {"name": "run_command", "args": {"CommandLine": "cargo test parser", "WaitMsBeforeAsync": 500}}
+                ]}),
+            ),
+            ag(3, "GENERIC", json!({"content": "fn parse() {}"})),
+            ag(
+                4,
+                "GENERIC",
+                json!({"status": "ERROR", "content": "error[E0425]"}),
+            ),
+            ag(
+                5,
+                "PLANNER_RESPONSE",
+                json!({"content": "少处理了一种情况。"}),
+            ),
+            ag(
+                6,
+                "ERROR_MESSAGE",
+                json!({"source": "SYSTEM", "content": "quota"}),
+            ),
+            ag(
+                7,
+                "CHECKPOINT",
+                json!({"source": "SYSTEM", "content": "summary"}),
+            ),
+            ag(8, "FUTURE_STEP", json!({"content": "?"})),
+            "not json\n".to_string(),
+        ];
+        let rows = run(Source::Antigravity, &[parts.concat()]);
+        assert_eq!(
+            texts(&rows),
+            vec![
+                "user:为什么解析失败",
+                "tool_use:read_file /p/parser.rs",
+                "tool_use:run_command cargo test parser",
+                "tool_result:fn parse() {}",
+                "tool_error:error[E0425]",
+                "assistant:少处理了一种情况。",
+            ]
+        );
+        assert_eq!(rows[0].msg_key.as_deref(), Some("step-0"));
+        assert_eq!(rows[0].ts.as_deref(), Some("2026-11-30T13:27:00Z"));
+        assert_eq!(rows[0].byte_off, 0);
+        assert!(
+            rows.iter().all(|r| !r.text.contains("不该被存下来")),
+            "thinking is not stored"
+        );
+
+        // Fed one line at a time, with the state written and read back in
+        // between (as across collections): the same rows and numbers.
+        let mut ex = Extractor::new();
+        let mut db: Vec<MessageRow> = Vec::new();
+        for part in &parts {
+            ex.feed(Source::Antigravity, part.as_bytes());
+            for op in ex.take_ops() {
+                if let MsgOp::Insert(row) = op {
+                    db.push(row);
+                }
+            }
+            ex = serde_json::from_str(&serde_json::to_string(&ex).unwrap()).unwrap();
+        }
+        assert_eq!(db, rows);
+    }
+
+    #[test]
+    fn antigravity_searching_the_history_is_not_indexed() {
+        let chunk = [
+            ag(
+                0,
+                "USER_INPUT",
+                json!({"content": "之前那个限流怎么解决的"}),
+            ),
+            ag(
+                1,
+                "PLANNER_RESPONSE",
+                json!({"tool_calls": [
+                    {"name": "run_command", "args": {"CommandLine": KB_CMD}}
+                ]}),
+            ),
+            ag(
+                2,
+                "GENERIC",
+                json!({"content": "{\"agentkb-result-v1\":true}"}),
+            ),
+            ag(3, "PLANNER_RESPONSE", json!({"content": "找到了"})),
+        ]
+        .concat();
+        assert_eq!(run(Source::Antigravity, &[chunk]).len(), 0);
     }
 
     #[test]

@@ -14,7 +14,7 @@ mod load;
 mod rename;
 mod resume;
 mod search;
-mod stored;
+pub(crate) mod stored;
 
 // Re-export all commands
 pub use chain::{resolve_session_chain, superseded_chain_paths};

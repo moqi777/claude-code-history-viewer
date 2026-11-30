@@ -507,24 +507,31 @@ fn a_database_from_an_older_schema_is_upgraded_and_a_newer_one_refused() {
     });
     assert_eq!(b.import(&lying).unwrap_err().code, "too_new");
 
-    // one version older (before `packed` existed): upgraded on the way in
-    let older = root.path().join("older.agentkb");
-    repack(&package, &older, db::latest_version() - 1, |db_path| {
-        let conn = Connection::open(db_path).unwrap();
-        conn.execute_batch(&format!(
-            "ALTER TABLE files DROP COLUMN packed; PRAGMA user_version = {}",
-            db::latest_version() - 1
-        ))
-        .unwrap();
-    });
-    let report = b.import(&older).unwrap();
-    assert!(report.all_match, "{:?}", report.checks);
-    assert_eq!(b.count("SELECT COUNT(*) FROM sessions"), 3);
-    assert_eq!(
-        b.count("SELECT COUNT(*) FROM files WHERE origin IS NOT NULL"),
-        3
-    );
-    assert_eq!(b.count("PRAGMA user_version"), db::latest_version());
+    // v6 (0.8.0: no Antigravity table) and v5 (before `packed` existed):
+    // upgraded on the way in
+    for (version, sql) in [
+        (6, "DROP TABLE antigravity_meta;"),
+        (
+            5,
+            "DROP TABLE antigravity_meta; ALTER TABLE files DROP COLUMN packed;",
+        ),
+    ] {
+        let older = root.path().join(format!("older-v{version}.agentkb"));
+        repack(&package, &older, version, |db_path| {
+            let conn = Connection::open(db_path).unwrap();
+            conn.execute_batch(&format!("{sql} PRAGMA user_version = {version}"))
+                .unwrap();
+        });
+        let b = Lib::new(root.path(), &format!("bob-v{version}"));
+        let report = b.import(&older).unwrap();
+        assert!(report.all_match, "v{version}: {:?}", report.checks);
+        assert_eq!(b.count("SELECT COUNT(*) FROM sessions"), 3);
+        assert_eq!(
+            b.count("SELECT COUNT(*) FROM files WHERE origin IS NOT NULL"),
+            3
+        );
+        assert_eq!(b.count("PRAGMA user_version"), db::latest_version());
+    }
 }
 
 #[test]
@@ -941,12 +948,14 @@ fn paths_are_converted_for_a_different_user_and_left_alone_otherwise() {
         data_dir: "/Users/a/AgentKB".into(),
         claude_root: Some("/Users/a/.claude".into()),
         codex_root: Some("/Users/a/.codex".into()),
+        antigravity_root: Some("/Volumes/a/.gemini".into()),
     };
     let to = LocalPaths {
         os: std::env::consts::OS.into(),
         home: "/Users/b".into(),
         claude: Some("/Users/b/.claude".into()),
         codex: Some("/Users/b/.codex".into()),
+        antigravity: Some("/Users/b/.gemini".into()),
         data_dir: "/Users/b/AgentKB".into(),
     };
     let c = |p: &str| convert_path(p, &from, &to);
@@ -961,6 +970,11 @@ fn paths_are_converted_for_a_different_user_and_left_alone_otherwise() {
     assert_eq!(
         c("/Users/a/AgentKB/digest-work"),
         "/Users/b/AgentKB/digest-work"
+    );
+    assert_eq!(
+        c("/Volumes/a/.gemini/antigravity-cli/brain/x/.system_generated/logs/transcript_full.jsonl"),
+        "/Users/b/.gemini/antigravity-cli/brain/x/.system_generated/logs/transcript_full.jsonl",
+        "the Antigravity root has its own rule"
     );
     assert_eq!(c("/Users/a/Dev/proj"), "/Users/b/Dev/proj");
     assert_eq!(c("/Users/a"), "/Users/b");
@@ -1204,4 +1218,73 @@ fn compressed_backups_travel_through_export_and_import() {
     );
     assert!(ids(&c, "deadlock").contains(&S1.to_string()));
     assert_eq!(c.sync().status, "ok");
+}
+
+#[test]
+fn antigravity_conversations_and_their_titles_travel_through_export_and_import() {
+    const AG: &str = "7c44d2f5-936f-49c4-a437-c98abf440796";
+    let root = tempfile::tempdir().unwrap();
+    let a = Lib::new(root.path(), "alice");
+    a.write_session(S1, 2, "alpha");
+    let gemini = a.home.join(".gemini");
+    let logs = gemini
+        .join("antigravity-cli/brain")
+        .join(AG)
+        .join(".system_generated/logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(
+        logs.join("transcript_full.jsonl"),
+        concat!(
+            r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"why does the parser deadlock","created_at":"2026-11-30T10:00:00Z"}"#,
+            "\n",
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"the guard is held too long","created_at":"2026-11-30T10:00:01Z"}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    drop(super::antigravity_meta::tests::summaries(
+        &gemini.join("antigravity-cli"),
+        &[(AG, "Fix the parser", "[\"file:///Users/alice/proj\"]", "")],
+    ));
+    assert_eq!(a.sync().status, "ok");
+    let facts = |lib: &Lib| -> (String, String, String) {
+        lib.conn()
+            .query_row(
+                "SELECT title, cwd, title_source FROM sessions WHERE source='antigravity'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    };
+    let expected = (
+        "Fix the parser".to_string(),
+        "/Users/alice/proj".to_string(),
+        "antigravity".to_string(),
+    );
+    assert_eq!(facts(&a), expected);
+    let package = root.path().join("a.agentkb");
+    a.export(&package);
+
+    // Into an empty library on a machine without Antigravity.
+    let b = Lib::new(root.path(), "bob");
+    let report = b.import(&package).unwrap();
+    assert!(report.all_match, "{:?}", report.checks);
+    assert_eq!(facts(&b), expected);
+    assert_eq!(b.count("SELECT COUNT(*) FROM antigravity_meta"), 1);
+    assert!(ids(&b, "guard held").contains(&AG.to_string()));
+    // A rebuild there still knows the title (no Antigravity to ask).
+    b.enter();
+    let mut env = b.env();
+    env.force_reindex = true;
+    assert_eq!(run_sync(&env, "test").unwrap().status, "ok");
+    assert_eq!(facts(&b), expected);
+
+    // Merged into a library that already has data.
+    let c = Lib::new(root.path(), "carol");
+    c.write_session(S2, 3, "beta");
+    assert_eq!(c.sync().status, "ok");
+    let report = c.import(&package).unwrap();
+    assert!(report.all_match, "{:?}", report.checks);
+    assert_eq!(facts(&c), expected);
+    assert_eq!(c.count("SELECT COUNT(*) FROM sessions"), 3);
 }

@@ -56,6 +56,7 @@ pub fn portable_settings(config: &KbConfig) -> PortableSettings {
         sources_enabled: SourcesEnabled {
             claude: config.sources.claude.enabled,
             codex: config.sources.codex.enabled,
+            antigravity: config.sources.antigravity.enabled,
         },
         exclude_prefixes: config.exclude_prefixes.clone(),
         exclude_cwd_prefixes: config.exclude_cwd_prefixes.clone(),
@@ -405,6 +406,11 @@ pub fn export(
             codex_root: env
                 .roots
                 .codex
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            antigravity_root: env
+                .roots
+                .antigravity
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
         },

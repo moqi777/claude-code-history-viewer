@@ -86,6 +86,7 @@ fn sandbox(pack: bool) -> Sb {
         roots: SourceRoots {
             claude: Some(claude.clone()),
             codex: Some(codex.clone()),
+            antigravity: None,
         },
         exclude_prefixes: vec![],
         exclude_cwd_prefixes: vec![],

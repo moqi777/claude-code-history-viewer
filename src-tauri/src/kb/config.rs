@@ -46,6 +46,9 @@ impl Default for SourceConfig {
 pub struct SourcesConfig {
     pub claude: SourceConfig,
     pub codex: SourceConfig,
+    /// The root is `~/.gemini`; both `antigravity/` (desktop app) and
+    /// `antigravity-cli/` below it are collected.
+    pub antigravity: SourceConfig,
 }
 
 /// Second copy on an external disk.
@@ -465,7 +468,7 @@ impl KbConfig {
         self.semantic.validate()?;
         self.pack.validate()?;
         let roots = SourceRoots::resolve(self);
-        for root in [&roots.claude, &roots.codex].into_iter().flatten() {
+        for root in &roots.source_dirs() {
             if self.data_dir.starts_with(root) || root.starts_with(&self.data_dir) {
                 return Err(format!(
                     "data_dir {} must not contain or sit inside the source folder {}",
@@ -519,6 +522,8 @@ fn expand_home(path: &Path) -> PathBuf {
 pub struct SourceRoots {
     pub claude: Option<PathBuf>,
     pub codex: Option<PathBuf>,
+    /// `~/.gemini` (holds `antigravity/` and `antigravity-cli/`).
+    pub antigravity: Option<PathBuf>,
 }
 
 impl SourceRoots {
@@ -557,8 +562,58 @@ impl SourceRoots {
                     .or_else(|| providers::codex::get_base_path().map(PathBuf::from))
             })
             .flatten();
-        Self { claude, codex }
+        let antigravity = config
+            .sources
+            .antigravity
+            .enabled
+            .then(|| {
+                config
+                    .sources
+                    .antigravity
+                    .root
+                    .clone()
+                    // Not installed (no store below `~/.gemini`): no root,
+                    // nothing to scan and nothing to report.
+                    .or_else(|| {
+                        crate::utils::home_dir()
+                            .map(|h| h.join(".gemini"))
+                            .filter(|g| antigravity_present(g))
+                    })
+            })
+            .flatten();
+        Self {
+            claude,
+            codex,
+            antigravity,
+        }
     }
+}
+
+impl SourceRoots {
+    /// The folders sessions are read from: the Claude and Codex roots, and
+    /// the two Antigravity stores (not all of `~/.gemini`).
+    pub fn source_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = [&self.claude, &self.codex]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
+        if let Some(gemini) = &self.antigravity {
+            dirs.extend(ANTIGRAVITY_STORES.iter().map(|(dir, _)| gemini.join(dir)));
+        }
+        dirs
+    }
+}
+
+/// The two Antigravity stores below its root, as (folder name, client).
+pub const ANTIGRAVITY_STORES: [(&str, &str); 2] =
+    [("antigravity", "desktop"), ("antigravity-cli", "cli")];
+
+/// Whether Antigravity (either store) is installed below `root`.
+pub fn antigravity_present(root: &Path) -> bool {
+    ANTIGRAVITY_STORES
+        .iter()
+        .any(|(dir, _)| root.join(dir).is_dir())
 }
 
 #[cfg(test)]

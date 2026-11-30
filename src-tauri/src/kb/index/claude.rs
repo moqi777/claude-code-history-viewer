@@ -73,6 +73,7 @@ pub fn file_meta(path: &Path) -> FileMeta {
         session_id,
         parent_session_id,
         is_subagent,
+        client: None,
     }
 }
 
@@ -220,6 +221,7 @@ impl ClaudeIndexer {
             cwd: self.cwd.clone(),
             title,
             title_source: title_source.map(str::to_owned),
+            fallback_title: None,
             started_at: self.first_ts.clone(),
             last_activity_at: self.last_ts.clone(),
             message_count: self.message_count,

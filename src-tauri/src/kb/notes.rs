@@ -38,7 +38,7 @@ const FTS_DDL: &str = "CREATE VIRTUAL TABLE notes_fts USING fts5(head, kw, body,
 const NOTES_DDL: &str = "
     CREATE TABLE notes (
       id          INTEGER PRIMARY KEY,
-      source      TEXT NOT NULL CHECK (source IN ('claude','codex')),
+      source      TEXT NOT NULL,
       session_id  TEXT NOT NULL,
       entry_id    TEXT NOT NULL,
       title       TEXT NOT NULL,
@@ -389,7 +389,7 @@ pub struct Rebuilt {
 /// anything with an unsafe name are ignored.
 fn note_files(data: &DataPaths) -> Vec<(String, String, std::path::PathBuf)> {
     let mut out = Vec::new();
-    for source in ["claude", "codex"] {
+    for source in super::Source::ALL.map(super::Source::as_str) {
         let Ok(dir) = std::fs::read_dir(data.notes().join(source)) else {
             continue;
         };

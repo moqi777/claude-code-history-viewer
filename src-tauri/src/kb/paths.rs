@@ -29,6 +29,10 @@ impl DataPaths {
     pub fn raw_codex_archived(&self) -> PathBuf {
         self.raw().join("codex").join("archived_sessions")
     }
+    /// Backups of both Antigravity roots (`antigravity/<root name>/brain/…`).
+    pub fn raw_antigravity(&self) -> PathBuf {
+        self.raw().join("antigravity")
+    }
     pub fn db(&self) -> PathBuf {
         self.root.join("kb.db")
     }
@@ -46,7 +50,7 @@ impl DataPaths {
     /// One file per session: `notes/<source>/<session_id>.json`. The id comes
     /// from file contents, so it is checked before it names a path.
     pub fn notes_file(&self, source: &str, session_id: &str) -> Result<PathBuf, String> {
-        if !matches!(source, "claude" | "codex") || !is_safe_id(session_id) {
+        if super::Source::parse(source).is_none() || !is_safe_id(session_id) {
             return Err(format!("unsafe note path {source}/{session_id}"));
         }
         Ok(self.notes().join(source).join(format!("{session_id}.json")))
@@ -133,6 +137,25 @@ pub fn codex_mirror_roots_canonical() -> Vec<PathBuf> {
     [paths.raw_codex_sessions(), paths.raw_codex_archived()]
         .into_iter()
         .filter_map(|dir| dir.canonicalize().ok())
+        .collect()
+}
+
+/// The mirror folder Antigravity sessions are served from, canonicalised, for
+/// the Antigravity provider's backup check (same rules as
+/// [`codex_mirror_roots_canonical`]).
+pub fn antigravity_mirror_roots_canonical() -> Vec<PathBuf> {
+    #[cfg(test)]
+    if std::env::var_os("CCHV_TEST_HOME").is_none() {
+        return Vec::new();
+    }
+    let Ok(config) = crate::kb::config::KbConfig::load() else {
+        return Vec::new();
+    };
+    DataPaths::new(config.data_dir)
+        .raw_antigravity()
+        .canonicalize()
+        .ok()
+        .into_iter()
         .collect()
 }
 
@@ -272,6 +295,48 @@ mod tests {
             error.contains("outside Codex session directories"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn backed_up_antigravity_transcripts_open_plain_compressed_and_renamed() {
+        let home = kb_home();
+        let data = DataPaths::new(home.path().join("AgentKB"));
+        let id = "7c44d2f5-936f-49c4-a437-c98abf440796";
+        let logs = data
+            .raw_antigravity()
+            .join("antigravity-cli/brain")
+            .join(id)
+            .join(".system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let text = concat!(
+            r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"hello","created_at":"2026-11-30T13:27:39Z"}"#,
+            "\n",
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"hi","created_at":"2026-11-30T13:27:40Z"}"#,
+            "\n"
+        );
+        let plain = logs.join("transcript_full.jsonl");
+        std::fs::write(&plain, text).unwrap();
+        let renamed = logs.join("transcript_full.imported-ab12cd34.jsonl");
+        std::fs::write(&renamed, text).unwrap();
+        let load = |p: &Path| crate::providers::antigravity::load_messages(p.to_str().unwrap());
+        for path in [&plain, &renamed] {
+            let messages = load(path).unwrap();
+            assert_eq!(messages.len(), 2, "{}", path.display());
+            assert_eq!(messages[0].session_id, id);
+        }
+        // Compressed by AgentKB: opens under either name.
+        let packed = logs.join("transcript_full.jsonl.packed.zst");
+        std::fs::write(&packed, zstd::encode_all(text.as_bytes(), 9).unwrap()).unwrap();
+        std::fs::remove_file(&plain).unwrap();
+        assert_eq!(load(&packed).unwrap().len(), 2);
+        assert_eq!(load(&plain).unwrap().len(), 2, "the old name still opens");
+
+        // A transcript outside the backup is not read as one.
+        let outside = home.path().join("elsewhere/brain").join(id);
+        std::fs::create_dir_all(&outside).unwrap();
+        let stray = outside.join("transcript_full.jsonl");
+        std::fs::write(&stray, text).unwrap();
+        assert!(load(&stray).map_or(true, |m| m.is_empty()));
     }
 
     #[test]

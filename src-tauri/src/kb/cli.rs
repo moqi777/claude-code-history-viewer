@@ -14,7 +14,7 @@ use super::sync::{self, KbEnv};
 
 const USAGE: &str = "usage: --kb-sync | --kb-reindex | --kb-backup | --kb-move-data <new dir> \
 | --kb-schedule install|uninstall|status|ensure | --kb-search \"<words>\" [options] \
-| --kb-show <source:session-id> [--around <seq>] [options] | --kb-skill-print claude|codex \
+| --kb-show <source:session-id> [--around <seq>] [options] | --kb-skill-print claude|codex|antigravity \
 | --kb-digest --auto|--all|--session <source:session-id> [--once]|--test \
 | --kb-embed --auto|--all|--status|--test | --kb-shrink --all|--status \
 | --kb-export <file.agentkb> [--overwrite] [--no-vectors] \
@@ -234,7 +234,7 @@ fn run_digest_command(args: &[String]) -> i32 {
             return usage_error("--session needs <source>:<session id>, e.g. claude:8e6f1373-…");
         };
         if super::Source::parse(source).is_none() || !super::paths::is_safe_id(session_id) {
-            return usage_error("--session needs claude:<id> or codex:<id>");
+            return usage_error("--session needs claude:<id>, codex:<id> or antigravity:<id>");
         }
         (
             manual_trigger(),
@@ -389,10 +389,10 @@ fn data_paths() -> Result<super::paths::DataPaths, i32> {
     Ok(super::paths::DataPaths::new(config.data_dir))
 }
 
-/// `--kb-skill-print claude|codex`: the skill text this program would install.
+/// `--kb-skill-print claude|codex|antigravity`: the skill text this program would install.
 fn run_skill_print_command(target: Option<&str>) -> i32 {
     let Some(target) = target.and_then(super::skill::Target::parse) else {
-        return usage_error("--kb-skill-print needs claude or codex");
+        return usage_error("--kb-skill-print needs claude, codex or antigravity");
     };
     match std::env::current_exe() {
         Ok(exe) => {

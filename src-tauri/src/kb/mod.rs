@@ -1,11 +1,12 @@
 //! `AgentKB`: background collection, verbatim backup and session index for
-//! Claude Code and Codex history.
+//! Claude Code, Codex and Antigravity history.
 //!
 //! Everything knowledge-base specific lives under this module so that merging
 //! upstream changes touches as few base-project files as possible. The same
 //! binary runs both with a window and headless (`--kb-sync`, `--kb-schedule`);
 //! see [`cli::try_run`].
 
+pub mod antigravity_meta;
 pub mod backup;
 pub mod backup_dir;
 pub mod cli;
@@ -46,13 +47,16 @@ pub mod volume;
 
 /// `AgentKB`'s own version, independent of the base viewer's `package.json`
 /// version (which stays in step with upstream). Phase N ships `0.N.0`.
-pub const AGENTKB_VERSION: &str = "0.8.0";
+pub const AGENTKB_VERSION: &str = "0.9.0";
 
 /// Where a session file came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Source {
     Claude,
     Codex,
+    /// Google Antigravity: the desktop app and the CLI (`agy`), both under
+    /// `~/.gemini`.
+    Antigravity,
 }
 
 impl Source {
@@ -60,18 +64,24 @@ impl Source {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
         }
     }
+
+    pub const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::Antigravity];
 
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "claude" => Some(Self::Claude),
             "codex" => Some(Self::Codex),
+            "antigravity" => Some(Self::Antigravity),
             _ => None,
         }
     }
 }
 
+#[cfg(test)]
+mod antigravity_tests;
 #[cfg(test)]
 mod import_tests;
 #[cfg(test)]

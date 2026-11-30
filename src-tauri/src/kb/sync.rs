@@ -243,6 +243,10 @@ fn collect(
         .extend(discovery.errors.iter().cloned().map(SyncError::from));
 
     join_twin_rows(env, conn, log, summary)?;
+    // Before anything is indexed, so new records get the facts right away.
+    if let Some(gemini) = &env.roots.antigravity {
+        refresh_antigravity_meta(env, conn, gemini, log, summary);
+    }
     reindex_if_outdated(env, conn, log, summary)?;
     // Notes are files first: bring the database copy in line with them.
     if let Err(message) = super::notes::reconcile(conn, &env.data) {
@@ -325,6 +329,18 @@ fn collect(
             "WARNING longest line is {} bytes",
             summary.longest_line_bytes
         ));
+    }
+
+    if env.roots.antigravity.is_some() {
+        match super::antigravity_meta::apply_to_sessions(conn, &env.exclude_cwd_prefixes) {
+            Ok(0) => {}
+            Ok(n) => log.line(&format!("Antigravity: {n} sessions took titles/folders")),
+            Err(message) => summary.errors.push(SyncError {
+                path: String::new(),
+                stage: "antigravity_meta".into(),
+                message,
+            }),
+        }
     }
 
     if let Some(codex) = &env.roots.codex {
@@ -693,7 +709,7 @@ pub(super) fn reindex_one(env: &KbEnv, conn: &Connection, row: &FileRow) -> Resu
         .map_err(|e| format!("begin: {e}"))?;
     let (replace_all, ops) = indexer.take_message_ops();
     db::apply_message_ops(&tx, row.id, replace_all, &ops)?;
-    let record = indexer.record();
+    let record = native_record(&tx, &indexer);
     db::upsert_session(
         &tx,
         row.id,
@@ -755,7 +771,7 @@ pub(super) fn index_mirror_tail(
         .map_err(|e| format!("begin: {e}"))?;
     let (replace_all, ops) = indexer.take_message_ops();
     db::apply_message_ops(&tx, row.id, replace_all, &ops)?;
-    let record = indexer.record();
+    let record = native_record(&tx, &indexer);
     db::upsert_session(
         &tx,
         row.id,
@@ -944,7 +960,7 @@ fn commit_file(
     let unknown = serde_json::to_string(indexer.unknown_types()).unwrap_or_else(|_| "{}".into());
     let (replace_all, ops) = indexer.take_message_ops();
     db::apply_message_ops(&tx, file_id, replace_all, &ops)?;
-    let record = indexer.record();
+    let record = native_record(&tx, indexer);
     let is_new = db::upsert_session(
         &tx,
         file_id,
@@ -964,6 +980,55 @@ fn commit_file(
         summary.new_sessions += 1;
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Antigravity's own facts (titles, folders, sub-agents)
+// ---------------------------------------------------------------------------
+
+/// The indexer's record, with what Antigravity itself said laid over it.
+fn native_record(conn: &Connection, indexer: &Indexer) -> super::index::SessionRecord {
+    let mut record = indexer.record();
+    if indexer.source() == Source::Antigravity {
+        super::antigravity_meta::overlay(conn, &mut record);
+    }
+    record
+}
+
+/// Read Antigravity's summaries (when they changed) and annotations into
+/// `antigravity_meta`. Never fails the collection: an unreadable copy is
+/// skipped and read again next time.
+fn refresh_antigravity_meta(
+    env: &KbEnv,
+    conn: &Connection,
+    gemini: &Path,
+    log: &SyncLog,
+    summary: &mut Summary,
+) {
+    let seen = |store: &str| super::antigravity_meta::last_seen(conn, store);
+    let loaded = super::antigravity_meta::load(gemini, &env.data, &seen);
+    for store in &loaded.skipped {
+        log.line(&format!(
+            "Antigravity {store}: summaries copy not readable this time, skipped"
+        ));
+    }
+    let stored = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("begin: {e}"))
+        .and_then(|tx| {
+            let n = super::antigravity_meta::store(&tx, &loaded, &now())?;
+            tx.commit().map_err(|e| format!("commit: {e}"))?;
+            Ok(n)
+        });
+    match stored {
+        Ok(0) => {}
+        Ok(n) => log.line(&format!("Antigravity: facts of {n} conversations stored")),
+        Err(message) => summary.errors.push(SyncError {
+            path: gemini.display().to_string(),
+            stage: "antigravity_meta".into(),
+            message,
+        }),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1049,6 +1114,7 @@ mod tests {
                 roots: SourceRoots {
                     claude: Some(claude.clone()),
                     codex: Some(codex.clone()),
+                    antigravity: None,
                 },
                 exclude_prefixes: vec![],
                 exclude_cwd_prefixes: vec![],

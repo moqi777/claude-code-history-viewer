@@ -540,6 +540,9 @@ fn local_source_path(roots: &SourceRoots, mirror_rel: &str) -> Option<PathBuf> {
     let mirror_rel = super::shrink::plain_rel(mirror_rel).unwrap_or(mirror_rel);
     let (root, rest) = if let Some(rest) = mirror_rel.strip_prefix("claude/") {
         (roots.claude.as_ref()?, rest)
+    } else if let Some(rest) = mirror_rel.strip_prefix("antigravity/") {
+        // `antigravity/<store>/brain/…` below `~/.gemini`.
+        (roots.antigravity.as_ref()?, rest)
     } else {
         let rest = mirror_rel.strip_prefix("codex/")?;
         (roots.codex.as_ref()?, rest)
@@ -734,6 +737,28 @@ mod tests {
 
     const SESSION: &str = "11111111-2222-3333-4444-555555555555";
 
+    #[test]
+    fn antigravity_backups_map_back_below_the_gemini_folder() {
+        let roots = SourceRoots {
+            antigravity: Some(PathBuf::from("/Users/b/.gemini")),
+            ..SourceRoots::default()
+        };
+        let rel =
+            "antigravity/antigravity-cli/brain/7c44/.system_generated/logs/transcript_full.jsonl";
+        assert_eq!(
+            local_source_path(&roots, rel),
+            Some(PathBuf::from(
+                "/Users/b/.gemini/antigravity-cli/brain/7c44/.system_generated/logs/transcript_full.jsonl"
+            ))
+        );
+        assert_eq!(
+            local_source_path(&roots, &format!("{rel}.packed.zst")),
+            local_source_path(&roots, rel),
+            "a compressed backup stands for the plain source"
+        );
+        assert_eq!(local_source_path(&SourceRoots::default(), rel), None);
+    }
+
     fn line(n: u32) -> String {
         format!(
             r#"{{"type":"user","timestamp":"2026-01-01T00:00:{n:02}Z","cwd":"/Users/me/proj","message":{{"role":"user","content":"message number {n}"}}}}"#
@@ -754,6 +779,7 @@ mod tests {
                 roots: SourceRoots {
                     claude: Some(claude.clone()),
                     codex: None,
+                    antigravity: None,
                 },
                 exclude_prefixes: vec![],
                 exclude_cwd_prefixes: vec![],
@@ -866,6 +892,53 @@ mod tests {
             source,
             target,
         }
+    }
+
+    #[test]
+    fn antigravity_titles_and_folders_come_back_with_a_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = Lib::new(dir.path(), "a");
+        let gemini = dir.path().join("a/.gemini");
+        let id = "7c44d2f5-936f-49c4-a437-c98abf440796";
+        let logs = gemini
+            .join("antigravity-cli/brain")
+            .join(id)
+            .join(".system_generated/logs");
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(
+            logs.join("transcript_full.jsonl"),
+            concat!(
+                r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"first prompt","created_at":"2026-11-30T10:00:00Z"}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        drop(crate::kb::antigravity_meta::tests::summaries(
+            &gemini.join("antigravity-cli"),
+            &[(id, "Fix the parser", "[\"file:///Users/me/proj\"]", "")],
+        ));
+        source.env.roots.antigravity = Some(gemini);
+        assert_eq!(source.sync().status, "ok");
+        let folder = dir.path().join("disk/AgentKB-backup");
+        backup_of(&source, &folder);
+
+        let mut target = Lib::new(dir.path(), "b");
+        run(&target.env, &folder).unwrap();
+        let facts = |lib: &Lib| -> (String, String) {
+            lib.conn()
+                .query_row(
+                    "SELECT title, cwd FROM sessions WHERE source='antigravity'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap()
+        };
+        let expected = ("Fix the parser".to_string(), "/Users/me/proj".to_string());
+        assert_eq!(facts(&target), expected);
+        // Rebuilt from the backups, with no Antigravity here: still known.
+        target.env.force_reindex = true;
+        assert_eq!(target.sync().status, "ok");
+        assert_eq!(facts(&target), expected);
     }
 
     #[test]

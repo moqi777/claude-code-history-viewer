@@ -146,10 +146,14 @@ describe("KbWizard", () => {
     await open();
     await sourcesReady();
     const boxes = screen.getAllByRole("checkbox");
+    expect(boxes).toHaveLength(3);
     fireEvent.click(boxes[0] as HTMLElement);
     fireEvent.click(boxes[1] as HTMLElement);
+    expect(isNextDisabled()).toBe(false);
+    fireEvent.click(boxes[2] as HTMLElement);
     expect(isNextDisabled()).toBe(true);
-    fireEvent.click(boxes[1] as HTMLElement);
+    // Antigravity alone is enough.
+    fireEvent.click(boxes[2] as HTMLElement);
     expect(isNextDisabled()).toBe(false);
   });
 

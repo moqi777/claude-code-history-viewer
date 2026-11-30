@@ -61,6 +61,7 @@ pub struct LocalPaths {
     pub home: String,
     pub claude: Option<String>,
     pub codex: Option<String>,
+    pub antigravity: Option<String>,
     pub data_dir: String,
 }
 
@@ -74,6 +75,7 @@ impl LocalPaths {
                 .unwrap_or_default(),
             claude: env.roots.claude.as_deref().map(text),
             codex: env.roots.codex.as_deref().map(text),
+            antigravity: env.roots.antigravity.as_deref().map(text),
             data_dir: text(env.data.root()),
         }
     }
@@ -99,9 +101,10 @@ pub fn convert_path(path: &str, from: &SourceDevice, to: &LocalPaths) -> String 
     if from.os != to.os {
         return path.to_string();
     }
-    let rules: [(Option<&str>, Option<&str>); 4] = [
+    let rules: [(Option<&str>, Option<&str>); 5] = [
         (from.claude_root.as_deref(), to.claude.as_deref()),
         (from.codex_root.as_deref(), to.codex.as_deref()),
+        (from.antigravity_root.as_deref(), to.antigravity.as_deref()),
         (Some(from.data_dir.as_str()), Some(to.data_dir.as_str())),
         (Some(from.home.as_str()), Some(to.home.as_str())),
     ];
@@ -284,6 +287,7 @@ pub fn merge_settings(
         }
         merged.sources.claude.enabled = settings.sources_enabled.claude;
         merged.sources.codex.enabled = settings.sources_enabled.codex;
+        merged.sources.antigravity.enabled = settings.sources_enabled.antigravity;
         let d = &settings.digest;
         if !d.engine.is_empty() {
             merged.digest.engine.clone_from(&d.engine);
@@ -964,6 +968,11 @@ pub fn commit(
                 &tag,
             )?;
             step("after_db")?;
+            if let Some(staged) = db::open_readonly(&staging.join("kb.db"))? {
+                if let Err(message) = super::antigravity_meta::merge_rows(&conn, &staged) {
+                    report.warnings.push(message);
+                }
+            }
             let touched = &merged_rows.touched;
             meter.phase("index", touched.len() as u64, 0);
             let mut index_env = env.clone();
@@ -979,6 +988,11 @@ pub fn commit(
                         .push(format!("could not index {}: {message}", row.mirror_rel));
                 }
                 meter.file_done();
+            }
+            if let Err(message) =
+                super::antigravity_meta::apply_to_sessions(&conn, &index_env.exclude_cwd_prefixes)
+            {
+                report.warnings.push(message);
             }
             if let (false, Some(version)) = (index_failed, &merged_rows.restore_version) {
                 db::set_meta(&conn, INDEXER_VERSION_KEY, version)?;

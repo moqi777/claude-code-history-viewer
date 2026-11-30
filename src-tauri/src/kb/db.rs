@@ -171,7 +171,81 @@ const MIGRATIONS: &[&str] = &[
     // and every `byte_off` keep meaning positions in the plain text.
     // `is_compressed` keeps meaning "the source is `.zst`" (Codex).
     "ALTER TABLE files ADD COLUMN packed INTEGER NOT NULL DEFAULT 0;",
+    // v7: a third source (Antigravity). SQLite cannot change a CHECK, so
+    // `files` and `notes` are rebuilt without the source list; which sources
+    // exist is up to `Source::parse`. Runs with foreign keys off (see
+    // [`migrate`]) so dropping the old `files` does not cascade. Plus what
+    // Antigravity's own database said about a conversation, kept so a backup
+    // restored elsewhere does not depend on it.
+    "
+    CREATE TABLE files_v7 (
+      id             INTEGER PRIMARY KEY,
+      source         TEXT NOT NULL,
+      source_path    TEXT NOT NULL UNIQUE,
+      mirror_rel     TEXT NOT NULL UNIQUE,
+      src_size       INTEGER NOT NULL,
+      src_mtime_ns   INTEGER NOT NULL,
+      head_hash      BLOB    NOT NULL,
+      head_len       INTEGER NOT NULL,
+      mirror_offset  INTEGER NOT NULL,
+      is_compressed  INTEGER NOT NULL DEFAULT 0,
+      source_status  TEXT NOT NULL DEFAULT 'present' CHECK (source_status IN ('present','deleted')),
+      deleted_at     TEXT,
+      first_seen_at  TEXT NOT NULL,
+      last_synced_at TEXT NOT NULL,
+      origin         TEXT,
+      packed         INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO files_v7 (id, source, source_path, mirror_rel, src_size, src_mtime_ns, head_hash,
+      head_len, mirror_offset, is_compressed, source_status, deleted_at, first_seen_at,
+      last_synced_at, origin, packed)
+    SELECT id, source, source_path, mirror_rel, src_size, src_mtime_ns, head_hash,
+      head_len, mirror_offset, is_compressed, source_status, deleted_at, first_seen_at,
+      last_synced_at, origin, packed FROM files;
+    DROP TABLE files;
+    ALTER TABLE files_v7 RENAME TO files;
+
+    CREATE TABLE notes_v7 (
+      id          INTEGER PRIMARY KEY,
+      source      TEXT NOT NULL,
+      session_id  TEXT NOT NULL,
+      entry_id    TEXT NOT NULL,
+      title       TEXT NOT NULL,
+      problem     TEXT NOT NULL,
+      cause       TEXT NOT NULL,
+      solution    TEXT NOT NULL,
+      conclusion  TEXT NOT NULL,
+      keywords    TEXT NOT NULL,
+      seq_from    INTEGER NOT NULL,
+      seq_to      INTEGER NOT NULL,
+      msg_key     TEXT,
+      msg_at      TEXT,
+      msg_kind    TEXT,
+      round_id    TEXT NOT NULL,
+      digested_at TEXT NOT NULL,
+      engine      TEXT NOT NULL,
+      model       TEXT NOT NULL,
+      UNIQUE (source, session_id, entry_id)
+    );
+    INSERT INTO notes_v7 SELECT id, source, session_id, entry_id, title, problem, cause,
+      solution, conclusion, keywords, seq_from, seq_to, msg_key, msg_at, msg_kind, round_id,
+      digested_at, engine, model FROM notes;
+    DROP TABLE notes;
+    ALTER TABLE notes_v7 RENAME TO notes;
+    CREATE INDEX idx_notes_session ON notes(source, session_id);
+
+    CREATE TABLE antigravity_meta (
+      session_id  TEXT PRIMARY KEY,
+      title       TEXT,
+      cwd         TEXT,
+      agent_name  TEXT,
+      seen_at     TEXT NOT NULL
+    );
+    ",
 ];
+
+/// First migration that rebuilds a table other tables point to.
+const REBUILDS_FROM: i64 = 7;
 
 /// Same definition as in migration v2, for [`reset_message_index`].
 const MESSAGES_FTS_DDL: &str = "CREATE VIRTUAL TABLE messages_fts USING fts5(
@@ -241,10 +315,39 @@ fn migrate(conn: &mut Connection) -> Result<(), String> {
         let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
         snapshot(conn, &format!("pre-v{}-{stamp}", latest_version()))?;
     }
+    // Rebuilding `files` drops it: with foreign keys on, that would delete
+    // every session and message first. The switch only works outside a
+    // transaction; the keys are checked before the commit instead.
+    let rebuild = current < REBUILDS_FROM;
+    if rebuild {
+        conn.execute_batch("PRAGMA foreign_keys=OFF")
+            .map_err(|e| err("foreign keys off", e))?;
+    }
+    let result = run_migrations(conn, current);
+    if rebuild {
+        conn.execute_batch("PRAGMA foreign_keys=ON")
+            .map_err(|e| err("foreign keys on", e))?;
+    }
+    result
+}
+
+fn run_migrations(conn: &mut Connection, current: i64) -> Result<(), String> {
     let tx = conn.transaction().map_err(|e| err("begin migration", e))?;
     for (index, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
         tx.execute_batch(sql)
             .map_err(|e| err(&format!("migration v{}", index + 1), e))?;
+    }
+    let broken: i64 = tx
+        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get(0)
+        })
+        .map_err(|e| err("foreign key check", e))?;
+    if broken > 0 {
+        // Dropping `tx` rolls every step back: the database stays as it was.
+        return Err(format!(
+            "migration to v{} left {broken} broken references; nothing was changed",
+            latest_version()
+        ));
     }
     tx.execute_batch(&format!("PRAGMA user_version = {}", latest_version()))
         .map_err(|e| err("set user_version", e))?;
@@ -793,7 +896,7 @@ pub fn upsert_session(
         "INSERT INTO sessions (file_id, source, session_id, client, cwd, project_name, title, \
          title_source, fallback_title, started_at, last_activity_at, message_count, \
          parent_session_id, is_subagent, indexer_state, unknown_types) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?7,?9,?10,?11,?12,?13,?14,?15) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,COALESCE(?16,?7),?9,?10,?11,?12,?13,?14,?15) \
          ON CONFLICT(file_id) DO UPDATE SET session_id=excluded.session_id, \
            client=excluded.client, cwd=excluded.cwd, project_name=excluded.project_name, \
            fallback_title=excluded.fallback_title, \
@@ -820,7 +923,8 @@ pub fn upsert_session(
             record.parent_session_id,
             i64::from(record.is_subagent),
             indexer_state,
-            unknown_types
+            unknown_types,
+            record.fallback_title
         ],
     )
     .map_err(|e| err("upsert session", e))?;
@@ -971,6 +1075,103 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(version, 3, "the copy is the database as it was");
+    }
+
+    /// A v6 (0.8.0) database with a file, its session, a message and a note.
+    fn v6_database(path: &Path) {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        for sql in &super::MIGRATIONS[..6] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(
+            "PRAGMA user_version = 6;
+             INSERT INTO files (id, source, source_path, mirror_rel, src_size, src_mtime_ns,
+               head_hash, head_len, mirror_offset, first_seen_at, last_synced_at, packed)
+               VALUES (7, 'claude', '/s/a.jsonl', 'claude/projects/p/a.jsonl', 10, 1, x'00', 1, 10,
+               't', 't', 1);
+             INSERT INTO sessions (file_id, source, session_id, title) VALUES (7, 'claude', 'a', 'T');
+             INSERT INTO messages (file_id, seq, kind, byte_off, text) VALUES (7, 1, 'user', 0, 'hi');
+             INSERT INTO notes (source, session_id, entry_id, title, problem, cause, solution,
+               conclusion, keywords, seq_from, seq_to, round_id, digested_at, engine, model)
+               VALUES ('codex', 'b', 'n1', 't', 'p', 'c', 's', 'k', 'w', 1, 2, 'r', 'd', 'e', 'm');",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn v7_lets_a_third_source_in_and_keeps_every_row_and_reference() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kb.db");
+        v6_database(&path);
+        let conn = super::open(&path).unwrap();
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(count("PRAGMA user_version"), super::latest_version());
+        assert_eq!(
+            count("SELECT COUNT(*) FROM files WHERE id=7 AND packed=1"),
+            1
+        );
+        assert_eq!(count("SELECT COUNT(*) FROM sessions WHERE file_id=7"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM messages WHERE file_id=7"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM notes"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM pragma_foreign_key_check"), 0);
+        assert_eq!(count("PRAGMA foreign_keys"), 1, "switched back on");
+        conn.execute_batch(
+            "INSERT INTO files (source, source_path, mirror_rel, src_size, src_mtime_ns, head_hash,
+               head_len, mirror_offset, first_seen_at, last_synced_at)
+               VALUES ('antigravity', '/g', 'antigravity/x', 1, 1, x'00', 1, 1, 't', 't');
+             INSERT INTO notes (source, session_id, entry_id, title, problem, cause, solution,
+               conclusion, keywords, seq_from, seq_to, round_id, digested_at, engine, model)
+               VALUES ('antigravity', 'g', 'n1', 't', 'p', 'c', 's', 'k', 'w', 1, 2, 'r', 'd', 'e', 'm');
+             INSERT INTO antigravity_meta (session_id, seen_at) VALUES ('g', 't');",
+        )
+        .unwrap();
+        // Deleting a file still takes its session and messages along.
+        conn.execute("DELETE FROM files WHERE id=7", []).unwrap();
+        assert_eq!(count("SELECT COUNT(*) FROM sessions"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM messages"), 0);
+    }
+
+    #[test]
+    fn a_v7_upgrade_that_would_leave_broken_references_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kb.db");
+        v6_database(&path);
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            // A message pointing at a file that is not there (written with
+            // the keys off, as an old bug or a hand edit could).
+            conn.execute_batch(
+                "PRAGMA foreign_keys=OFF;
+                 INSERT INTO messages (file_id, seq, kind, byte_off, text) VALUES (99, 1, 'user', 0, 'x');",
+            )
+            .unwrap();
+        }
+        let err = super::open(&path).map(|_| ()).unwrap_err();
+        assert!(err.contains("broken references"), "{err}");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 6, "rolled back");
+        let has_meta: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name='antigravity_meta'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(has_meta, 0);
+        let sql: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name='files'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            sql.contains("'claude','codex'"),
+            "the old table is still there"
+        );
     }
 
     #[test]

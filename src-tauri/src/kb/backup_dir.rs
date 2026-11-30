@@ -306,12 +306,7 @@ fn belongs_here(snapshot: &Path, roots: &SourceRoots, work: &Path) -> Result<boo
     if paths.is_empty() {
         return Ok(false);
     }
-    let here = |p: &str| {
-        [&roots.claude, &roots.codex]
-            .into_iter()
-            .flatten()
-            .any(|root| under(p, root))
-    };
+    let here = |p: &str| roots.source_dirs().iter().any(|root| under(p, root));
     Ok(paths.iter().all(|p| here(p)))
 }
 
@@ -686,6 +681,7 @@ mod tests {
         SourceRoots {
             claude: Some(PathBuf::from("/Users/me/.claude")),
             codex: Some(PathBuf::from("/Users/me/.codex")),
+            antigravity: None,
         }
     }
 

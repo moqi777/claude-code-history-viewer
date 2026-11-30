@@ -634,6 +634,7 @@ const StatusSection = ({
         {t("kb.status.sessionsValue", {
           claude: overview.sessions_by_source.claude ?? 0,
           codex: overview.sessions_by_source.codex ?? 0,
+          antigravity: overview.sessions_by_source.antigravity ?? 0,
         })}
       </Row>
       <Row label={t("kb.status.deleted")}>{String(overview.deleted_sources)}</Row>
@@ -691,6 +692,7 @@ const Filters = ({
             <option value="all">{t("kb.sessions.filter.all")}</option>
             <option value="claude">{t("kb.sessions.filter.claude")}</option>
             <option value="codex">{t("kb.sessions.filter.codex")}</option>
+            <option value="antigravity">{t("kb.sessions.filter.antigravity")}</option>
           </select>
         </label>
         <label className="flex items-center gap-1 text-sm text-muted-foreground">

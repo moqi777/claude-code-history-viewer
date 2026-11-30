@@ -10,6 +10,7 @@ use memchr::memrchr;
 
 use super::Source;
 
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod codex_titles;
@@ -45,6 +46,9 @@ pub struct SessionRecord {
     pub project_name: Option<String>,
     pub title: Option<String>,
     pub title_source: Option<String>,
+    /// The title derived from the content when `title` came from elsewhere
+    /// (`None` = `title` is that title).
+    pub fallback_title: Option<String>,
     pub started_at: Option<String>,
     pub last_activity_at: Option<String>,
     pub message_count: u64,
@@ -59,6 +63,8 @@ pub struct FileMeta {
     pub session_id: String,
     pub parent_session_id: Option<String>,
     pub is_subagent: bool,
+    /// Antigravity: `desktop` / `cli`, from the store the file is in.
+    pub client: Option<String>,
 }
 
 impl FileMeta {
@@ -66,6 +72,7 @@ impl FileMeta {
         match source {
             Source::Claude => claude::file_meta(path),
             Source::Codex => codex::file_meta(path),
+            Source::Antigravity => antigravity::file_meta(path),
         }
     }
 }
@@ -75,6 +82,7 @@ pub type UnknownTypes = BTreeMap<String, u64>;
 enum Inner {
     Claude(claude::ClaudeIndexer),
     Codex(codex::CodexIndexer),
+    Antigravity(antigravity::AntigravityIndexer),
 }
 
 /// Session facts plus the message rows for full-text search, fed from the
@@ -91,6 +99,7 @@ impl Indexer {
         let inner = match source {
             Source::Claude => Inner::Claude(claude::ClaudeIndexer::new(meta)),
             Source::Codex => Inner::Codex(codex::CodexIndexer::new(meta)),
+            Source::Antigravity => Inner::Antigravity(antigravity::AntigravityIndexer::new(meta)),
         };
         Self {
             source,
@@ -110,6 +119,9 @@ impl Indexer {
         let inner = match source {
             Source::Claude => claude::ClaudeIndexer::restore(meta, state).map(Inner::Claude)?,
             Source::Codex => codex::CodexIndexer::restore(meta, state).map(Inner::Codex)?,
+            Source::Antigravity => {
+                antigravity::AntigravityIndexer::restore(meta, state).map(Inner::Antigravity)?
+            }
         };
         Some(Self {
             source,
@@ -124,14 +136,20 @@ impl Indexer {
         match &mut self.inner {
             Inner::Claude(i) => i.feed(chunk),
             Inner::Codex(i) => i.feed(chunk),
+            Inner::Antigravity(i) => i.feed(chunk),
         }
         self.messages.feed(self.source, chunk);
+    }
+
+    pub const fn source(&self) -> Source {
+        self.source
     }
 
     pub fn record(&self) -> SessionRecord {
         match &self.inner {
             Inner::Claude(i) => i.record(),
             Inner::Codex(i) => i.record(),
+            Inner::Antigravity(i) => i.record(),
         }
     }
 
@@ -139,6 +157,7 @@ impl Indexer {
         let inner = match &self.inner {
             Inner::Claude(i) => serde_json::to_value(i),
             Inner::Codex(i) => serde_json::to_value(i),
+            Inner::Antigravity(i) => serde_json::to_value(i),
         };
         let mut value = inner.unwrap_or_else(|_| serde_json::json!({}));
         if let (Some(map), Ok(msgs)) = (value.as_object_mut(), serde_json::to_value(&self.messages))
@@ -152,6 +171,7 @@ impl Indexer {
         match &self.inner {
             Inner::Claude(i) => &i.unknown,
             Inner::Codex(i) => &i.unknown,
+            Inner::Antigravity(i) => &i.unknown,
         }
     }
 
@@ -159,6 +179,7 @@ impl Indexer {
         match &self.inner {
             Inner::Claude(i) => i.bad_lines,
             Inner::Codex(i) => i.bad_lines,
+            Inner::Antigravity(i) => i.bad_lines,
         }
     }
 

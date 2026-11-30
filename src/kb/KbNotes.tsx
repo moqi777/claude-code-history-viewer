@@ -190,6 +190,7 @@ export const KbNotes = () => {
             <option value="all">{t("kb.sessions.filter.all")}</option>
             <option value="claude">{t("kb.sessions.filter.claude")}</option>
             <option value="codex">{t("kb.sessions.filter.codex")}</option>
+            <option value="antigravity">{t("kb.sessions.filter.antigravity")}</option>
           </select>
         </label>
       </div>

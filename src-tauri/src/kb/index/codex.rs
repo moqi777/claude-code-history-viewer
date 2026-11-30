@@ -38,6 +38,7 @@ pub fn file_meta(path: &Path) -> FileMeta {
         session_id,
         parent_session_id: None,
         is_subagent: false,
+        client: None,
     }
 }
 
@@ -248,6 +249,7 @@ impl CodexIndexer {
                 (None, Some(_)) => Some("agent_meta".to_string()),
                 (None, None) => None,
             },
+            fallback_title: None,
             started_at: self.first_ts.clone(),
             last_activity_at: self.last_ts.clone(),
             message_count: self.message_count,

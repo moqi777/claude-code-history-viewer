@@ -66,6 +66,20 @@ describe("agent skill settings", () => {
     expect(screen.getByText("kb.skill.permissionNote")).toBeTruthy();
   });
 
+  it("offers Antigravity as a third tool and installs into it", async () => {
+    const three = [
+      ...both({ state: "current" }),
+      status({ target: "antigravity", dir: "/Users/me/.gemini/config/skills/agentkb" }),
+    ];
+    mocks.api.skillStatus.mockResolvedValue(three);
+    mocks.api.skillInstall.mockResolvedValue(three);
+    render(<SkillField />);
+    expect(await screen.findByText("kb.skill.tool.antigravity")).toBeTruthy();
+    const installs = screen.getAllByText("kb.skill.install");
+    fireEvent.click(installs[installs.length - 1] as HTMLElement);
+    await waitFor(() => expect(mocks.api.skillInstall).toHaveBeenCalledWith("antigravity"));
+  });
+
   it("installs, then reflects the new state", async () => {
     mocks.api.skillStatus.mockResolvedValue(both({}, { tool_found: false }));
     mocks.api.skillInstall.mockResolvedValue(both({ state: "current" }, { tool_found: false }));

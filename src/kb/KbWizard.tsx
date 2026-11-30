@@ -19,9 +19,9 @@ import { DigestField } from "./KbDigestField";
 import { formatBytes } from "./format";
 import { SkillField } from "./SkillField";
 import { ImportDialog } from "./KbTransfer";
-import { dataDirAcceptable, digestValid } from "./logic";
+import { anySourceEnabled, dataDirAcceptable, digestValid } from "./logic";
 import { progressLabel } from "./progressLabel";
-import type { KbConfig, KbDataDirReport, KbWizardResult } from "./types";
+import { KB_SOURCES, type KbConfig, type KbDataDirReport, type KbWizardResult } from "./types";
 import { useKbStore } from "./useKbStore";
 
 const STEPS = ["sources", "dataDir", "interval", "mirror", "digest", "confirm"] as const;
@@ -95,7 +95,7 @@ export const KbWizard = () => {
     if (draft == null) return false;
     switch (step) {
       case "sources":
-        return draft.sources.claude.enabled || draft.sources.codex.enabled;
+        return anySourceEnabled(draft);
       case "dataDir":
         return locked || dataDirAcceptable(dirReport);
       case "interval":
@@ -294,8 +294,7 @@ export const KbWizard = () => {
 
 const Summary = ({ draft, existing }: { draft: KbConfig; existing: KbDataDirReport | null }) => {
   const { t } = useTranslation();
-  const sources = (["claude", "codex"] as const)
-    .filter((s) => draft.sources[s].enabled)
+  const sources = KB_SOURCES.filter((s) => draft.sources[s]?.enabled === true)
     .map((s) => t(`kb.sessions.filter.${s}`))
     .join(" · ");
   const rows: [string, string][] = [

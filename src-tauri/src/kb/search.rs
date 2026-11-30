@@ -641,10 +641,48 @@ pub fn resume_for(info: &SessionInfo, exe: &str) -> Resume {
                 ),
             },
         },
+        "antigravity" => resume_antigravity(info, &id, note),
         _ => Resume {
             available: true,
             command: Some(format!("codex resume {id}")),
             note,
+        },
+    }
+}
+
+/// CLI conversations reopen with `agy -r`, from their folder when it is known.
+/// Desktop conversations have no command line: they are opened in the app.
+fn resume_antigravity(info: &SessionInfo, id: &str, note: Option<String>) -> Resume {
+    if info.client.as_deref() == Some("desktop") {
+        let title = info.title.as_deref().unwrap_or(id);
+        return Resume {
+            available: false,
+            command: None,
+            note: Some(format!(
+                "This conversation was made in the Antigravity app; open it there from the \
+                 conversation list: {title}"
+            )),
+        };
+    }
+    let sub = info.is_subagent.then(|| {
+        "This is a sub-agent conversation (research); continuing it may not work.".to_string()
+    });
+    match info.cwd.as_deref().filter(|c| !c.is_empty()) {
+        Some(cwd) => Resume {
+            available: true,
+            command: Some(format!("cd {} && agy -r {id}", shell_quote(cwd))),
+            note: sub.or(note),
+        },
+        None => Resume {
+            available: true,
+            command: Some(format!("agy -r {id}")),
+            note: Some(sub.map_or_else(
+                || {
+                    "The working directory is unknown; run the command from the project folder."
+                        .to_string()
+                },
+                |s| format!("{s} The working directory is unknown."),
+            )),
         },
     }
 }
@@ -2335,6 +2373,48 @@ mod tests {
         assert!(!r.available && r.command.is_none());
         let note = r.note.unwrap();
         assert!(note.contains("another device (MacBook-A)") && note.contains("--kb-show"));
+    }
+
+    #[test]
+    fn antigravity_conversations_reopen_with_agy_or_in_the_app() {
+        let mut info = SessionInfo {
+            source: "antigravity".into(),
+            session_id: "7c44d2f5".into(),
+            title: Some("Fix the parser".into()),
+            client: Some("cli".into()),
+            project: None,
+            cwd: Some("/Users/me/my proj".into()),
+            started_at: None,
+            last_activity_at: None,
+            source_status: "present".into(),
+            origin: None,
+            is_subagent: false,
+            parent_session_id: None,
+            message_count: 1,
+        };
+        let r = resume_for(&info, "AgentKB");
+        assert!(r.available && r.note.is_none());
+        assert_eq!(
+            r.command.as_deref(),
+            Some("cd '/Users/me/my proj' && agy -r 7c44d2f5")
+        );
+
+        info.cwd = None;
+        let r = resume_for(&info, "AgentKB");
+        assert_eq!(r.command.as_deref(), Some("agy -r 7c44d2f5"));
+        assert!(r.note.unwrap().contains("working directory is unknown"));
+
+        info.cwd = Some("/p".into());
+        info.is_subagent = true;
+        let r = resume_for(&info, "AgentKB");
+        assert_eq!(r.command.as_deref(), Some("cd '/p' && agy -r 7c44d2f5"));
+        assert!(r.note.unwrap().contains("sub-agent"));
+
+        info.is_subagent = false;
+        info.client = Some("desktop".into());
+        let r = resume_for(&info, "AgentKB");
+        assert!(!r.available && r.command.is_none());
+        assert!(r.note.unwrap().contains("Antigravity app"));
     }
 
     #[test]

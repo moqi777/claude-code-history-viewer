@@ -14,14 +14,16 @@ import {
 } from "./messages";
 import { pickFolder } from "./pickFolder";
 import { useTest } from "./useTest";
-import type {
-  KbConfig,
-  KbDataDirReport,
-  KbMirrorConfig,
-  KbMirrorReport,
-  KbScheduleEnvReport,
-  KbSourceProbe,
-  KbVolume,
+import {
+  KB_SOURCES,
+  type KbConfig,
+  type KbDataDirReport,
+  type KbMirrorConfig,
+  type KbMirrorReport,
+  type KbScheduleEnvReport,
+  type KbSource,
+  type KbSourceProbe,
+  type KbVolume,
 } from "./types";
 import { shortVolumeId } from "./volumeLabel";
 
@@ -105,7 +107,7 @@ export const SourcesField = ({
     void detect();
   }, [detect]);
 
-  const toggle = (source: "claude" | "codex", enabled: boolean) =>
+  const toggle = (source: KbSource, enabled: boolean) =>
     onChange({
       ...draft,
       sources: { ...draft.sources, [source]: { ...draft.sources[source], enabled } },
@@ -114,14 +116,14 @@ export const SourcesField = ({
   return (
     <Field label={t("kb.field.sources")} hint={t("kb.field.sourcesHint")}>
       <ul className="space-y-2">
-        {(["claude", "codex"] as const).map((source) => {
+        {KB_SOURCES.map((source) => {
           const probe = probes?.find((p) => p.source === source);
           return (
             <li key={source} className="rounded-md border p-3">
               <label className="flex items-center gap-2 text-sm font-medium">
                 <input
                   type="checkbox"
-                  checked={draft.sources[source].enabled}
+                  checked={draft.sources[source]?.enabled === true}
                   onChange={(e) => toggle(source, e.target.checked)}
                 />
                 {t(`kb.sessions.filter.${source}`)}

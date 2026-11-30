@@ -91,9 +91,9 @@ pub fn check(old: &Path, new: &Path, roots: &SourceRoots) -> MigrateCheck {
         Some("not_absolute")
     } else if new == old || new.starts_with(old) || old.starts_with(new) {
         Some("nested")
-    } else if [&roots.claude, &roots.codex]
-        .into_iter()
-        .flatten()
+    } else if roots
+        .source_dirs()
+        .iter()
         .any(|root| new.starts_with(root) || root.starts_with(new))
     {
         Some("overlaps_source")
@@ -719,6 +719,7 @@ mod tests {
         let roots = SourceRoots {
             claude: Some(source.clone()),
             codex: None,
+            antigravity: None,
         };
         assert_eq!(
             check(&rig.old, &source.join("kb"), &roots)

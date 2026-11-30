@@ -3,7 +3,10 @@
 //! Scope: Claude `projects/<proj>/<id>.jsonl` and
 //! `projects/<proj>/<id>/subagents/*.jsonl` (everything else under `projects/`,
 //! e.g. `memory/`, is not a session); Codex `rollout-*.jsonl[.zst]` under
-//! `sessions/` and `archived_sessions/`. Symlinks are never followed.
+//! `sessions/` and `archived_sessions/`; Antigravity
+//! `<store>/brain/<id>/.system_generated/logs/transcript_full.jsonl` under
+//! `~/.gemini` for both stores (desktop app and CLI). Symlinks are never
+//! followed.
 
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -11,8 +14,9 @@ use std::time::UNIX_EPOCH;
 use serde::Serialize;
 use walkdir::WalkDir;
 
-use super::config::SourceRoots;
+use super::config::{SourceRoots, ANTIGRAVITY_STORES};
 use super::Source;
+use crate::providers::antigravity_steps::{BRAIN_DIR, TRANSCRIPT_DIR, TRANSCRIPT_FILE};
 use crate::providers::codex as codex_provider;
 
 #[derive(Debug, Clone)]
@@ -53,6 +57,11 @@ pub fn discover(roots: &SourceRoots, exclude_prefixes: &[String]) -> Discovery {
     if let Some(codex) = &roots.codex {
         scan_codex_dir(codex, "sessions", exclude_prefixes, &mut out);
         scan_codex_dir(codex, "archived_sessions", exclude_prefixes, &mut out);
+    }
+    if let Some(gemini) = &roots.antigravity {
+        for (store, _) in ANTIGRAVITY_STORES {
+            scan_antigravity_store(gemini, store, exclude_prefixes, &mut out);
+        }
     }
     out
 }
@@ -195,6 +204,70 @@ fn scan_codex_dir(root: &Path, sub: &str, exclude: &[String], out: &mut Discover
     }
 }
 
+/// Only `transcript_full.jsonl` of each conversation; `chunks/`, the short
+/// `transcript.jsonl`, `steps/`, media and the `.db` stores are not read.
+fn scan_antigravity_store(gemini: &Path, store: &str, exclude: &[String], out: &mut Discovery) {
+    let brain = gemini.join(store).join(BRAIN_DIR);
+    if super::paths::is_link_or_junction(&gemini.join(store)) || !start_walk(&brain, gemini, out) {
+        return;
+    }
+    let entries = match std::fs::read_dir(&brain) {
+        Ok(entries) => entries,
+        Err(e) => {
+            out.errors.push(ScanError {
+                path: brain.display().to_string(),
+                stage: "scan",
+                message: e.to_string(),
+            });
+            return;
+        }
+    };
+    let mut complete = true;
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                complete = false;
+                out.errors.push(ScanError {
+                    path: brain.display().to_string(),
+                    stage: "scan",
+                    message: e.to_string(),
+                });
+                continue;
+            }
+        };
+        let dir = entry.path();
+        let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if super::paths::is_link_or_junction(&dir) || !dir.is_dir() {
+            continue;
+        }
+        let [generated, logs] = TRANSCRIPT_DIR;
+        let steps = [dir.join(generated), dir.join(generated).join(logs)];
+        if steps.iter().any(|p| super::paths::is_link_or_junction(p)) {
+            continue;
+        }
+        let file = steps[1].join(TRANSCRIPT_FILE);
+        if super::paths::is_link_or_junction(&file)
+            || !file.is_file()
+            || is_excluded(&file, exclude)
+        {
+            continue;
+        }
+        push_file(
+            out,
+            Source::Antigravity,
+            &file,
+            &format!("antigravity/{store}/{BRAIN_DIR}/{id}/{generated}/{logs}/{TRANSCRIPT_FILE}"),
+            false,
+        );
+    }
+    if complete {
+        out.complete_roots.push(brain);
+    }
+}
+
 fn push_file(out: &mut Discovery, source: Source, path: &Path, mirror_rel: &str, compressed: bool) {
     match std::fs::metadata(path) {
         Ok(meta) => out.files.push(SourceFile {
@@ -238,6 +311,7 @@ mod tests {
             &SourceRoots {
                 claude: Some(root),
                 codex: None,
+                antigravity: None,
             },
             &[],
         );
@@ -251,6 +325,67 @@ mod tests {
             ]
         );
         assert_eq!(found.complete_roots.len(), 1);
+    }
+
+    #[test]
+    fn antigravity_transcripts_of_both_stores_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let gemini = dir.path().join(".gemini");
+        let logs = |store: &str, id: &str| {
+            gemini
+                .join(store)
+                .join("brain")
+                .join(id)
+                .join(".system_generated/logs")
+        };
+        touch(&logs("antigravity-cli", "aaa").join("transcript_full.jsonl"));
+        touch(&logs("antigravity-cli", "aaa").join("transcript.jsonl"));
+        touch(&logs("antigravity-cli", "aaa").join("chunks/transcript_full/00000000.jsonl"));
+        touch(&gemini.join("antigravity-cli/brain/aaa/.system_generated/steps/4/output.txt"));
+        touch(&logs("antigravity", "bbb").join("transcript_full.jsonl"));
+        // A conversation without a full transcript is not a session.
+        touch(&logs("antigravity-cli", "ccc").join("transcript.jsonl"));
+        touch(&gemini.join("antigravity-cli/history.jsonl"));
+        #[cfg(unix)]
+        {
+            let outside = dir.path().join("outside");
+            touch(&outside.join(".system_generated/logs/transcript_full.jsonl"));
+            std::os::unix::fs::symlink(&outside, gemini.join("antigravity-cli/brain/linked"))
+                .unwrap();
+        }
+        let found = discover(
+            &SourceRoots {
+                antigravity: Some(gemini.clone()),
+                ..SourceRoots::default()
+            },
+            &[],
+        );
+        let mut rels: Vec<_> = found.files.iter().map(|f| f.mirror_rel.clone()).collect();
+        rels.sort();
+        assert_eq!(
+            rels,
+            vec![
+                "antigravity/antigravity-cli/brain/aaa/.system_generated/logs/transcript_full.jsonl",
+                "antigravity/antigravity/brain/bbb/.system_generated/logs/transcript_full.jsonl",
+            ]
+        );
+        assert!(found.files.iter().all(|f| f.source == Source::Antigravity));
+        assert_eq!(found.complete_roots.len(), 2);
+        assert!(found.errors.is_empty());
+
+        // Antigravity not installed: nothing found, nothing wrong, and both
+        // (absent) stores count as completely listed.
+        let empty = dir.path().join("empty-home/.gemini");
+        fs::create_dir_all(&empty).unwrap();
+        let none = discover(
+            &SourceRoots {
+                antigravity: Some(empty),
+                ..SourceRoots::default()
+            },
+            &[],
+        );
+        assert!(none.files.is_empty() && none.errors.is_empty());
+        assert_eq!(none.complete_roots.len(), 2);
     }
 
     #[test]
@@ -273,6 +408,7 @@ mod tests {
             &SourceRoots {
                 claude: None,
                 codex: Some(root),
+                antigravity: None,
             },
             &[],
         );
@@ -301,6 +437,7 @@ mod tests {
             &SourceRoots {
                 claude: Some(root),
                 codex: None,
+                antigravity: None,
             },
             &[skip.to_string_lossy().into_owned()],
         );
@@ -350,6 +487,7 @@ mod tests {
             &SourceRoots {
                 claude: Some(root),
                 codex: None,
+                antigravity: None,
             },
             &[],
         );
@@ -365,6 +503,7 @@ mod tests {
             &SourceRoots {
                 claude: Some(dir.path().join("gone")),
                 codex: None,
+                antigravity: None,
             },
             &[],
         );

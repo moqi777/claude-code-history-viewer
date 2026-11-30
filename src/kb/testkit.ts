@@ -73,6 +73,7 @@ export const configFixture = (patch: Partial<KbConfig> = {}): KbConfig => ({
   sources: {
     claude: { enabled: true, root: null },
     codex: { enabled: true, root: null },
+    antigravity: { enabled: true, root: null },
   },
   exclude_prefixes: [],
   exclude_cwd_prefixes: [],

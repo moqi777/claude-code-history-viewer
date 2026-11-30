@@ -10,6 +10,9 @@ pub mod antigravity_cli;
 /// `state.vscdb` — titles and latest-step text the encrypted `.pb`
 /// transcripts cannot provide.
 pub mod antigravity_state_sync;
+/// One step of an Antigravity `transcript_full.jsonl`, shared by the viewer
+/// and `AgentKB` (same parsing, same tool call / result pairing).
+pub mod antigravity_steps;
 pub mod claude;
 pub mod cline;
 mod cline_sdk;

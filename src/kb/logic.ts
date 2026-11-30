@@ -1,4 +1,15 @@
-import { KB_PACK_DEFAULT, KB_PACK_MAX_DAYS, type KbConfig, type KbDataDirReport, type KbPackConfig } from "./types";
+import {
+  KB_PACK_DEFAULT,
+  KB_PACK_MAX_DAYS,
+  KB_SOURCES,
+  type KbConfig,
+  type KbDataDirReport,
+  type KbPackConfig,
+} from "./types";
+
+/** At least one source is collected (a config from before 0.9.0 may lack one). */
+export const anySourceEnabled = (config: KbConfig): boolean =>
+  KB_SOURCES.some((s) => config.sources[s]?.enabled === true);
 
 /** Exclude paths, one absolute path per line. */
 export const parseExcludes = (text: string): string[] =>

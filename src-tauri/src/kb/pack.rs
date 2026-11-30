@@ -57,6 +57,8 @@ pub struct SourceDevice {
     pub data_dir: String,
     pub claude_root: Option<String>,
     pub codex_root: Option<String>,
+    /// `~/.gemini` (absent in files from before 0.9.0).
+    pub antigravity_root: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -114,6 +116,13 @@ impl Default for Encryption {
 pub struct SourcesEnabled {
     pub claude: bool,
     pub codex: bool,
+    /// Files from before 0.9.0 do not have it: treated as switched on.
+    #[serde(default = "default_on")]
+    pub antigravity: bool,
+}
+
+const fn default_on() -> bool {
+    true
 }
 
 /// The settings that mean the same on another machine.

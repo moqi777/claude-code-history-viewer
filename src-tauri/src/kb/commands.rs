@@ -906,10 +906,7 @@ fn skill_roots() -> Res<SourceRoots> {
 }
 
 fn skill_root(roots: &SourceRoots, target: skill::Target) -> Option<PathBuf> {
-    match target {
-        skill::Target::Claude => roots.claude.clone(),
-        skill::Target::Codex => roots.codex.clone(),
-    }
+    skill::root_of(roots, target)
 }
 
 fn skill_statuses() -> Res<Vec<skill::SkillStatus>> {

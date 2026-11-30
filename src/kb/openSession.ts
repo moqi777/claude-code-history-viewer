@@ -2,7 +2,7 @@ import type { ClaudeProject, ProviderId } from "@/types";
 import { useAppStore } from "@/store/useAppStore";
 import { kbApi } from "./api";
 import { resolveFocusUuid, type KbFocus } from "./searchHit";
-import type { KbSession } from "./types";
+import type { KbSession, KbSource } from "./types";
 
 export const KB_PROJECT_PREFIX = "kb://";
 
@@ -50,7 +50,7 @@ export async function openKbSession(session: KbSession, focus?: KbFocus): Promis
     session.cwd != null
       ? await kbApi.listSessions({
           cwd: session.cwd,
-          source: session.provider as "claude" | "codex",
+          source: session.provider as KbSource,
           include_subagents: true,
           include_empty: true,
           limit: SIBLINGS_LIMIT,
