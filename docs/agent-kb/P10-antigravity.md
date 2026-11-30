@@ -59,3 +59,13 @@
 7. 要 leader 决定的事
 
 写完提交推送，**停下**。真实 `~/AgentKB` 只读；`~/.gemini` 只允许放和删测试 skill。
+
+## 6. 步骤 3：实现和测试（Mac）
+
+按 `P10-design.md` 和 `P10-design-review.md` 做：
+
+- 设计第 6 节的单元测试全部写上，加上审核意见第 3 节的
+- 真实数据副本（仓库外临时 HOME，做完删除）上按设计第 6 节验一遍，另外核对：旧的 Claude、Codex 搜索结果升级前后一致（16 道旧题的 JSON 对比，同 P8b）
+- 7 项检查全过；Mac 打包；写 `P10-report.md`，推送后**停下**
+
+不要安装到 `/Applications`；真实 `~/AgentKB` 只读；`~/.gemini` 只读（不再放测试 skill，skill 安装放到临时 HOME 里测）。
