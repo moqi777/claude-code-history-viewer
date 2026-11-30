@@ -922,6 +922,22 @@ mod tests {
         assert_ne!(extra["tool_use_id"], call[2]["id"]);
     }
 
+    /// What opening a backed-up conversation in the App costs, for a real
+    /// backup named by `P10_OPEN` (plain or `.packed.zst`).
+    /// `cargo test --lib open_a_real_antigravity_backup -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs a real backup file in P10_OPEN"]
+    fn open_a_real_antigravity_backup() {
+        let path = std::env::var("P10_OPEN").expect("P10_OPEN");
+        let started = std::time::Instant::now();
+        let messages = load_backed_up_transcript(Path::new(&path)).expect("load");
+        eprintln!(
+            "P10_OPEN {path}: {} messages in {} ms",
+            messages.len(),
+            started.elapsed().as_millis()
+        );
+    }
+
     #[test]
     fn load_messages_tolerates_malformed_lines_and_unknown_enums() {
         let temp = TempDir::new().expect("temp dir");
