@@ -1,7 +1,7 @@
 # 第 10 期：接入 Antigravity（先做调查）
 
 > 状态：2026-11-30 用户确认要做，**排在第 9 期团队共享之前**。先只读调查，结果交 leader 定方案后再动代码。
-> 范围：只做 Mac（用户 Windows 上还没用 Antigravity）；要把 AgentKB 的搜索 skill 也装进 Antigravity。
+> 范围：Mac 和 Windows 都接入（11-30 用户改为 Windows 也要，Windows 上会装 Antigravity）；要把 AgentKB 的搜索 skill 也装进 Antigravity。
 
 ## 1. 已知情况（leader 11-30 只读查的）
 
@@ -43,7 +43,7 @@
 另外：
 - 格式没有官方文档：认不出的行和字段跳过并计数，不报错；`unknown_types` 照现有做法记下
 - 所有会话的文件都叫 `transcript_full.jsonl`，备份路径必须带会话 ID；`dedupe`、`merge`、`restore`、`shrink` 里按文件名推会话的地方都要核对
-- Windows 用户暂时不用 Antigravity：代码要能在 Windows 编译、测试通过，目录不存在就跳过；不出 Windows 包
+- **Windows 也接入**（11-30 用户改的）：Windows 上的目录、读 summaries 库、续聊命令、skill 安装都要有；Antigravity 没装时目录不存在就跳过。Mac 做完、leader 审过后，照 P8b 的做法由 Windows 执行 AI 合并、实测、出 0.9.0 安装包
 - 版本号 0.9.0
 
 ## 5. 步骤 2：设计 `docs/agent-kb/P10-design.md` 【检查点】
@@ -54,7 +54,8 @@
 2. 和现有模块的接口：`discover`、`mirror`、`sync`、`dedupe`、`merge`、`restore`、`shrink`、`export`、`digest`、语义分块、`--kb-show`、`--kb-search` 的续聊命令；哪些要改、怎么改；要不要动 schema
 3. App 里怎么打开备份的 Antigravity 会话
 4. skill：实测结果（哪个目录 CLI 和桌面版都能看到）、Antigravity 版 skill 的差异、安装/状态/卸载
-5. 测试清单；在真实数据副本（临时 HOME，仓库外，做完删除）上怎么验
-6. 要 leader 决定的事
+5. Windows：Antigravity 在 Windows 上的目录（查文档和二进制，Mac 上无法实测的标出来留给 Windows 步骤验证）、和 Mac 不同的地方
+6. 测试清单；在真实数据副本（临时 HOME，仓库外，做完删除）上怎么验
+7. 要 leader 决定的事
 
 写完提交推送，**停下**。真实 `~/AgentKB` 只读；`~/.gemini` 只允许放和删测试 skill。
