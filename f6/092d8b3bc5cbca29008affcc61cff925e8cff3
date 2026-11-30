@@ -1,0 +1,27 @@
+src-tauri/src/kb/antigravity_tests.rs
+  s_671b822990bcae::t_843d4b14207dbd 79-81
+src-tauri/src/providers/antigravity_cli.rs
+  s_671b822990bcae::t_843d4b14207dbd 549
+src-tauri/src/kb/index/antigravity.rs
+  s_671b822990bcae::t_843d4b14207dbd 92
+src-tauri/src/kb/index/messages.rs
+  s_671b822990bcae::t_843d4b14207dbd 612,1193-1197
+src-tauri/src/providers/antigravity_steps.rs
+  s_671b822990bcae::t_843d4b14207dbd 247-249
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.11",
+  "base_commit_sha": "f6092d8b3bc5cbca29008affcc61cff925e8cff3",
+  "prompts": {},
+  "sessions": {
+    "s_671b822990bcae": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e710b70a-de2e-4c86-a60f-e568a4b56ca7",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "moqing <moqing@tsign.cn>"
+    }
+  }
+}
