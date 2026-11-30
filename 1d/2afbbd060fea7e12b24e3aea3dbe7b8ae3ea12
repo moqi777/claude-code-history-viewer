@@ -1,0 +1,179 @@
+src/kb/KbSettings.tsx
+  s_671b822990bcae::t_4b53bfa7ffd5b9 89
+  s_671b822990bcae::t_1b27aaf4b350e2 18
+src/kb/types.ts
+  s_671b822990bcae::t_4b53bfa7ffd5b9 3-5,194-195,456
+src-tauri/src/kb/mod.rs
+  s_671b822990bcae::t_895476891b3981 84
+  s_671b822990bcae::t_09a38bec367f23 2,9
+  s_671b822990bcae::t_52d3f79fa719ff 50,57-59,67,71-72,77
+src-tauri/src/kb/discover.rs
+  s_671b822990bcae::t_efcfda08231715 314,411,440,490,506
+  s_671b822990bcae::t_1a60c8255cf0d8 19,252-254
+  s_671b822990bcae::t_252195a18923c7 6-9,17,61-65,207-251,255-267,330-388
+src-tauri/src/providers/mod.rs
+  s_671b822990bcae::t_2b5ea261cbe1f9 13-15
+src-tauri/src/providers/antigravity_steps.rs
+  s_671b822990bcae::t_a27b88eff3ea39 1-168,170-200,205-260
+  s_671b822990bcae::t_1a60c8255cf0d8 169,201-204
+src/kb/logic.ts
+  s_671b822990bcae::t_1b27aaf4b350e2 1-12
+src-tauri/src/kb/antigravity_tests.rs
+  s_671b822990bcae::t_aa61cac502adbc 396,398,400-401
+  s_671b822990bcae::t_c10b42b23192fc 128
+  s_671b822990bcae::t_c8fa1b268abdf4 1-76,83-85,92-127,129-192,208-250,255-262,273-325,331-352,355-395,397,399,402-405,410-422
+  s_671b822990bcae::t_1a60c8255cf0d8 77-82,86-91,193-207,251-254,263-272,326-330,353-354,406-409
+src/kb/logic.test.ts
+  s_671b822990bcae::t_00ce4a0f1eb87d 1-28
+src/i18n/locales/ko/kb.json
+  s_671b822990bcae::t_2da8d06b9b0da6 251
+  s_671b822990bcae::t_395424d00f02e3 4,17,28,102,193,232,235,254,258
+src/kb/testkit.ts
+  s_671b822990bcae::t_4b53bfa7ffd5b9 76
+src-tauri/src/providers/antigravity_cli.rs
+  s_671b822990bcae::t_1a60c8255cf0d8 144-148,494-500,550-553,896-899,911-914
+  s_671b822990bcae::t_c10b42b23192fc 127-128
+  s_671b822990bcae::t_e25c870dce5943 876-895,900-910,915-924
+  s_671b822990bcae::t_428c625004010f 32,467,470-471,473-479,482,484-485,488,491,508-516,518-519,524-531,534-535,537,540-541,544-545,547-549,554-608,614-616
+  s_671b822990bcae::t_39fbc4d9a1cb10 103-104,108-110,115-126,129-143,372,374-376
+src-tauri/src/kb/index/codex.rs
+  s_671b822990bcae::t_b02c1ec5672b54 41
+  s_671b822990bcae::t_4dbe3dab52bf44 252
+src-tauri/src/kb/paths.rs
+  s_671b822990bcae::t_e25c870dce5943 301-341
+  s_671b822990bcae::t_52d3f79fa719ff 32-35,53,143-158
+src-tauri/src/kb/sync.rs
+  s_671b822990bcae::t_9fa7afdb28e31d 712,774
+  s_671b822990bcae::t_7c3f03659711fe 246-249,334-343,963,985-1031
+  s_671b822990bcae::t_efcfda08231715 1117
+src-tauri/src/kb/shrink_tests.rs
+  s_671b822990bcae::t_efcfda08231715 89
+src/kb/KbNotes.tsx
+  s_671b822990bcae::t_4b53bfa7ffd5b9 193
+src/i18n/locales/ja/kb.json
+  s_671b822990bcae::t_395424d00f02e3 4,17,28,102,193,232,235,254,258
+  s_671b822990bcae::t_2da8d06b9b0da6 251
+src-tauri/src/kb/commands.rs
+  s_671b822990bcae::t_57027adc512055 909
+src/kb/SkillField.test.tsx
+  s_671b822990bcae::t_e9038a498e65a1 69-82
+src/i18n/locales/zh-CN/kb.json
+  s_671b822990bcae::t_395424d00f02e3 4,48,68,102,193,232,235,254,258
+  s_671b822990bcae::t_2da8d06b9b0da6 251
+src-tauri/src/kb/import_tests.rs
+  s_671b822990bcae::t_1a60c8255cf0d8 514-517
+  s_671b822990bcae::t_d80897e0ca1c37 1222-1290
+  s_671b822990bcae::t_e6d7de870ba24e 974-978
+  s_671b822990bcae::t_e53f3429f502cd 510-513,518-534
+  s_671b822990bcae::t_1fe4fac12cb285 951,958
+src/kb/fields.tsx
+  s_671b822990bcae::t_4b53bfa7ffd5b9 110,119
+  s_671b822990bcae::t_c6d0adc4a07124 17-26,126
+src/kb/openSession.ts
+  s_671b822990bcae::t_4b53bfa7ffd5b9 5,53
+src/kb/branding.ts
+  s_671b822990bcae::t_cf736cbaaad485 5
+src-tauri/src/kb/import.rs
+  s_671b822990bcae::t_f76fcf5fd5d93c 971-975,995
+  s_671b822990bcae::t_e10b83e7cb3d23 64,78,104,107,290
+  s_671b822990bcae::t_1a60c8255cf0d8 992-994
+src-tauri/src/kb/backup_dir.rs
+  s_671b822990bcae::t_efcfda08231715 684
+  s_671b822990bcae::t_1a60c8255cf0d8 309
+src/i18n/locales/zh-TW/kb.json
+  s_671b822990bcae::t_395424d00f02e3 4,17,28,102,193,232,235,254,258
+  s_671b822990bcae::t_2da8d06b9b0da6 251
+src-tauri/src/kb/index/claude.rs
+  s_671b822990bcae::t_b02c1ec5672b54 76
+  s_671b822990bcae::t_4dbe3dab52bf44 224
+src-tauri/src/kb/db.rs
+  s_671b822990bcae::t_52757ce6a26127 1080-1108,1113-1151,1155-1164,1170,1175-1176
+  s_671b822990bcae::t_1a60c8255cf0d8 1109-1112,1152-1154,1165-1169,1171-1174
+  s_671b822990bcae::t_68490caa549fe7 174-244,247-249,318-334,340-350
+  s_671b822990bcae::t_855df827a55030 899,926-927
+src-tauri/src/kb/antigravity_meta.rs
+  s_671b822990bcae::t_09a38bec367f23 390
+  s_671b822990bcae::t_c10b42b23192fc 443-451,465
+  s_671b822990bcae::t_1a60c8255cf0d8 156,235-237,374,466-468,497-500,586-591,606,636-640,642-645,658-661,663-666,749-751,777-778
+  s_671b822990bcae::t_144fbe1b46394b 1-155,157-234,238-373,375-389,391-442,452-464,469-496,501-585,592-596
+  s_671b822990bcae::t_6d1eadfea02b64 597-605,607-635,641,646-657,662,667-748,752-776,779-824
+src-tauri/src/kb/skill.rs
+  s_671b822990bcae::t_57027adc512055 1,3-6,26-27,43,47,53,61,67-76,116,123-125,139-147,152,161,168,176-177,400
+  s_671b822990bcae::t_7bae2fdc86c768 496-502,507-543,548-555,560-566
+  s_671b822990bcae::t_1a60c8255cf0d8 503-506,544-547,556-559
+src/i18n/locales/en/kb.json
+  s_671b822990bcae::t_2da8d06b9b0da6 251
+  s_671b822990bcae::t_395424d00f02e3 4,17,28,102,193,232,235,254,258
+src-tauri/src/kb/probe.rs
+  s_671b822990bcae::t_efcfda08231715 337
+  s_671b822990bcae::t_204434d7128792 31,37,45-48
+  s_671b822990bcae::t_e10b83e7cb3d23 151
+src-tauri/src/commands/session/mod.rs
+  s_671b822990bcae::t_a80e2bada6d36d 17
+src/kb/KbWizard.tsx
+  s_671b822990bcae::t_1b27aaf4b350e2 22,24
+  s_671b822990bcae::t_4b53bfa7ffd5b9 98,297
+src-tauri/src/kb/config.rs
+  s_671b822990bcae::t_18aa6901b181a7 49-51,525-526,565-574,582-588,608-616
+  s_671b822990bcae::t_e10b83e7cb3d23 471,589-604
+  s_671b822990bcae::t_18468c6c73e75f 575-581
+src-tauri/src/kb/index/antigravity.rs
+  s_671b822990bcae::t_292c9896bfbf85 1-180,185-210
+  s_671b822990bcae::t_1a60c8255cf0d8 181-184
+src-tauri/src/kb/restore.rs
+  s_671b822990bcae::t_1a60c8255cf0d8 746-747
+  s_671b822990bcae::t_efcfda08231715 782
+  s_671b822990bcae::t_7bae2fdc86c768 740-745,748-761
+  s_671b822990bcae::t_72d8e68b7cb6c0 898-943
+  s_671b822990bcae::t_204434d7128792 543-545
+src-tauri/src/kb/index/mod.rs
+  s_671b822990bcae::t_1a60c8255cf0d8 102,122-124
+  s_671b822990bcae::t_7c3f03659711fe 144-147
+  s_671b822990bcae::t_b02c1ec5672b54 13,49-51,66-67,75,85,139,152,160,174,182
+src-tauri/src/kb/index/messages.rs
+  s_671b822990bcae::t_1a60c8255cf0d8 1194-1206,1208-1227,1246-1249,1270-1286
+  s_671b822990bcae::t_2fde24fc210ae1 1174-1193,1207,1228-1245,1250-1269,1287-1292
+  s_671b822990bcae::t_855df827a55030 37,150-152,269-293,388,598-652
+src-tauri/src/kb/notes.rs
+  s_671b822990bcae::t_68490caa549fe7 41
+  s_671b822990bcae::t_1a35186cb24383 392
+src-tauri/src/kb/cli.rs
+  s_671b822990bcae::t_527d82db9e3513 17,237,392,395
+src/kb/fixtures.ts
+  s_671b822990bcae::t_cf736cbaaad485 23
+src-tauri/src/kb/export.rs
+  s_671b822990bcae::t_e10b83e7cb3d23 59,411-413
+src/kb/KbWizard.test.tsx
+  s_671b822990bcae::t_b6bc0bfec4b554 149,152-153,155-156
+src/kb/SkillField.tsx
+  s_671b822990bcae::t_4b53bfa7ffd5b9 15
+src-tauri/src/kb/pack.rs
+  s_671b822990bcae::t_e10b83e7cb3d23 60-61,119-125
+src-tauri/src/kb/digest/tests.rs
+  s_671b822990bcae::t_efcfda08231715 1012
+src-tauri/src/kb/search.rs
+  s_671b822990bcae::t_1522df99137cb1 644,653-679,684-685
+  s_671b822990bcae::t_1a60c8255cf0d8 680-683,2417
+  s_671b822990bcae::t_7bae2fdc86c768 2379-2416,2418-2419
+src/kb/KbHome.tsx
+  s_671b822990bcae::t_4b53bfa7ffd5b9 637,695
+src-tauri/src/kb/migrate_dir.rs
+  s_671b822990bcae::t_efcfda08231715 722
+  s_671b822990bcae::t_e10b83e7cb3d23 94-96
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.11",
+  "base_commit_sha": "1d2afbbd060fea7e12b24e3aea3dbe7b8ae3ea12",
+  "prompts": {},
+  "sessions": {
+    "s_671b822990bcae": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e710b70a-de2e-4c86-a60f-e568a4b56ca7",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "moqing <moqing@tsign.cn>"
+    }
+  }
+}
