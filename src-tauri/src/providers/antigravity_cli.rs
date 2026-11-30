@@ -546,7 +546,7 @@ fn convert_step(
 
     match step.kind() {
         StepKind::UserInput => {
-            let content = step.text()?.trim();
+            let content = step.request()?.trim();
             Some(message(
                 "user",
                 json!([{ "type": "text", "text": content }]),

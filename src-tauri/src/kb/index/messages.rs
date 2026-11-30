@@ -609,7 +609,7 @@ impl Extractor {
         };
         match step.kind() {
             StepKind::UserInput => {
-                if let Some(text) = step.text() {
+                if let Some(text) = step.request() {
                     self.prompt(&at, text);
                 }
             }
@@ -1190,7 +1190,11 @@ mod tests {
     #[test]
     fn antigravity_steps_become_messages_and_outputs_answer_their_calls() {
         let parts = [
-            ag(0, "USER_INPUT", json!({"content": "为什么解析失败"})),
+            ag(
+                0,
+                "USER_INPUT",
+                json!({"content": "<USER_REQUEST>\n为什么解析失败\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-11-30T21:28:08+08:00.\n</ADDITIONAL_METADATA>"}),
+            ),
             ag(
                 1,
                 "SYSTEM_MESSAGE",

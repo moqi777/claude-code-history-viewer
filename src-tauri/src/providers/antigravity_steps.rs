@@ -129,10 +129,29 @@ impl Step {
         self.content.as_deref().filter(|c| !c.trim().is_empty())
     }
 
+    /// A user step's request without Antigravity's wrapper ([`user_text`]).
+    pub fn request(&self) -> Option<&str> {
+        self.text().map(user_text).filter(|c| !c.trim().is_empty())
+    }
+
     /// The step failed (a tool's output step marked `ERROR`).
     pub fn is_error(&self) -> bool {
         self.status == "ERROR"
     }
+}
+
+/// What the user typed. Antigravity wraps it: `<USER_REQUEST>…</USER_REQUEST>`
+/// followed by `<ADDITIONAL_METADATA>` (local time) and sometimes
+/// `<USER_SETTINGS_CHANGE>`; only the request is the user's. Text without the
+/// wrapper is returned as it is.
+pub fn user_text(content: &str) -> &str {
+    const OPEN: &str = "<USER_REQUEST>";
+    const CLOSE: &str = "</USER_REQUEST>";
+    content
+        .find(OPEN)
+        .map(|at| &content[at + OPEN.len()..])
+        .and_then(|rest| rest.find(CLOSE).map(|end| &rest[..end]))
+        .map_or(content, str::trim)
 }
 
 /// The command line of a `run_command` call (used to spot `AgentKB` calls).
@@ -210,6 +229,25 @@ mod tests {
         assert_eq!(odd.step_index, None);
         assert_eq!(odd.kind(), StepKind::Unknown);
         assert!(odd.content.is_none());
+    }
+
+    #[test]
+    fn the_users_request_is_taken_out_of_antigravitys_wrapper() {
+        let wrapped = "<USER_REQUEST>\n为什么 parser 卡住\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-11-30T21:28:08+08:00.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nmode\n</USER_SETTINGS_CHANGE>";
+        assert_eq!(user_text(wrapped), "为什么 parser 卡住");
+        assert_eq!(user_text("plain words"), "plain words");
+        assert_eq!(user_text("<USER_REQUEST>no end"), "<USER_REQUEST>no end");
+        let step = parse_step(
+            serde_json::json!({"type": "USER_INPUT", "content": wrapped})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(step.request(), Some("为什么 parser 卡住"));
+        let empty =
+            parse_step(br#"{"type":"USER_INPUT","content":"<USER_REQUEST> </USER_REQUEST>"}"#)
+                .unwrap();
+        assert_eq!(empty.request(), None);
     }
 
     #[test]

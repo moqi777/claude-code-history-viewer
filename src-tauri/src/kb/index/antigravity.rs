@@ -89,7 +89,7 @@ impl AntigravityIndexer {
         }
         match step.kind() {
             StepKind::UserInput => {
-                let Some(text) = step.text() else { return };
+                let Some(text) = step.request() else { return };
                 if is_injected_user_text(text) {
                     return;
                 }

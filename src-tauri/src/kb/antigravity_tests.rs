@@ -76,7 +76,9 @@ fn conversation(from: u64, turns: u64, tag: &str, day: &str) -> String {
         out += &step(
             i,
             "USER_INPUT",
-            &json!({"content": format!("{tag} question {t} about the deadlock")}),
+            &json!({"content": format!(
+                "<USER_REQUEST>\n{tag} question {t} about the deadlock\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {day}T18:00:00+08:00.\n</ADDITIONAL_METADATA>"
+            )}),
             day,
         );
         out += &step(
