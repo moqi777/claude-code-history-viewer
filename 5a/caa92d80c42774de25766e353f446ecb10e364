@@ -1,0 +1,9 @@
+docs/agent-kb/P8b-acceptance.md
+  ai_agent 54-61
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.11",
+  "base_commit_sha": "5acaa92d80c42774de25766e353f446ecb10e364",
+  "prompts": {}
+}
