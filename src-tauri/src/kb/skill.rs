@@ -22,9 +22,9 @@ const SKILL_FILE: &str = "SKILL.md";
 const MARKER_PREFIX: &str = "<!-- agentkb-skill v1";
 /// Template revision; bump when the text changes so installed copies show as stale.
 #[cfg(not(windows))]
-pub const TEMPLATE_VERSION: u32 = 6;
-#[cfg(windows)]
 pub const TEMPLATE_VERSION: u32 = 7;
+#[cfg(windows)]
+pub const TEMPLATE_VERSION: u32 = 8;
 
 /// Windows shells must invoke the console companion, not the GUI subsystem
 /// executable. On other platforms the app remains the command-line entry.
@@ -143,7 +143,8 @@ pub fn render(target: Target, exe: &str) -> String {
             "- 调用命令时不要加管道、`cd` 或其他命令拼接（会让预授权的前缀匹配失效，又弹确认）。"
         }
         Target::Antigravity => {
-            "- 调用命令时不要加管道、`cd` 或其他命令拼接。第一次运行时 Antigravity 会请用户确认，这是正常的。"
+            "- 运行 AgentKB 命令时直接用不带沙箱的方式（`BypassSandbox: true`），不要先在沙箱里试跑（沙箱里读不到 AgentKB 的设置文件和知识库目录，试跑只会报错再重跑）。\n\
+             - 调用命令时不要加管道、`cd` 或其他命令拼接。第一次运行时 Antigravity 会请用户确认，这是正常的。"
         }
     };
     format!(
@@ -162,7 +163,10 @@ description: Search the user's past Claude Code, Codex and Antigravity conversat
    结果默认是精简的：每个会话一条，它的子会话（sub-agent）命中已并进去，只给 `subagent_hits` 计数；标题最多 60 字。\n\
 3. 先看结果里的 `notes`（AgentKB 每天用 AI 整理的笔记：问题、原因、解决办法、结论，带出处）。笔记已经能回答时直接用它回答；再看每个会话的 `title`、`last_activity_at`、`hits[].snippet`。没找到或不相关：换关键词（同义词、中英文各一次）再搜，**一共最多 3 次**，仍没有就如实告诉用户没找到。\n\
 4. 对最相关的 1–2 个会话，读上下文再回答：\n\
-   `{command_exe} --kb-show <source>:<session_id> --around <hits[].seq>`\n\
+   - 会话较长或想先看全貌时，先用 `--outline` 看骨架（只列每条用户/助手消息的 `seq`、时间和前约 200 字，工具调用和结果只计数，总输出约 8 KB 以内；超出时按提示加 `--from <seq>` 继续）：\n\
+     `{command_exe} --kb-show <source>:<session_id> --outline`\n\
+   - 再针对关心的 `seq` 用 `--around` 展开正文：\n\
+     `{command_exe} --kb-show <source>:<session_id> --around <hits[].seq>`\n\
    若该条 hit 带 `subagent_session_id`，上面的 `<session_id>` 要换成它（命中在子会话里）。\n\
    笔记的出处用 `notes[].show`（`--around` 指向笔记依据的第一条消息）。笔记是 AI 写的摘要，可能漏掉或理解错；要据此改代码、跑命令之前，先用 `show` 核对原文。\n\
 5. 回答：先给结论，再列出处——会话标题、日期、项目，以及结果里的 `resume.command`。`resume.available` 为 false 时照 `resume.note` 说明（原会话已删除时只能用 `--kb-show` 看备份内容；Antigravity 桌面版的会话要到 App 的会话列表里打开）。\n\
@@ -498,12 +502,25 @@ mod tests {
         assert!(ag.starts_with("---\nname: agentkb\ndescription: "));
         assert!(!ag.contains("allowed-tools"));
         assert!(ag.contains("Antigravity 会请用户确认"));
+        assert!(ag.contains("BypassSandbox: true"));
+        assert!(ag.contains("沙箱里读不到"));
+        assert!(!render(Target::Claude, EXE).contains("BypassSandbox"));
+        assert!(!render(Target::Codex, EXE).contains("BypassSandbox"));
         for target in Target::ALL {
             let text = render(target, EXE);
             assert!(
                 text.contains("--source claude|codex|antigravity"),
                 "{target:?}"
             );
+            assert!(
+                text.contains("--kb-show <source>:<session_id> --outline"),
+                "{target:?}"
+            );
+            assert!(
+                text.contains("--kb-show <source>:<session_id> --around <hits[].seq>"),
+                "{target:?}"
+            );
+            assert!(text.contains("--from <seq>"), "{target:?}");
             assert!(text.contains("`~/.gemini`"), "{target:?}");
             assert!(text.contains(&format!("template {TEMPLATE_VERSION}")));
             assert!(text.contains("Claude Code, Codex and Antigravity"));

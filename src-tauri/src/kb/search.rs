@@ -1746,6 +1746,54 @@ pub struct ShowParams {
     pub kinds: Option<Vec<String>>,
     pub max_chars: Option<usize>,
     pub full: Option<bool>,
+    /// Skeleton view: user/assistant turns truncated to ~200 chars, tools counted only.
+    pub outline: Option<bool>,
+    /// Starting `seq` (inclusive) when browsing an outline in pages.
+    pub from: Option<u64>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ToolCounts {
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub tool_use: u64,
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub tool_result: u64,
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub tool_error: u64,
+}
+
+impl ToolCounts {
+    const fn is_empty(&self) -> bool {
+        self.tool_use == 0 && self.tool_result == 0 && self.tool_error == 0
+    }
+
+    fn record(&mut self, kind: &str) {
+        match kind {
+            "tool_use" => self.tool_use += 1,
+            "tool_result" => self.tool_result += 1,
+            "tool_error" => self.tool_error += 1,
+            _ => {}
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OutlineInfo {
+    pub shown_dialogue: usize,
+    pub total_dialogue: usize,
+    pub tool_use: u64,
+    pub tool_result: u64,
+    pub tool_error: u64,
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_from_seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1756,6 +1804,8 @@ pub struct ShownMessage {
     pub text: String,
     pub truncated: bool,
     pub focus: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools_after: Option<ToolCounts>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1774,10 +1824,14 @@ pub struct ShowResponse {
     pub resume: Resume,
     pub paths: Paths,
     pub range: Range,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outline: Option<OutlineInfo>,
     pub messages: Vec<ShownMessage>,
 }
 
 pub const DEFAULT_MAX_CHARS: usize = 2000;
+pub const OUTLINE_MAX_CHARS: usize = 200;
+pub const OUTLINE_BUDGET_BYTES: usize = 8 * 1024;
 const DEFAULT_CONTEXT: u64 = 4;
 const DEFAULT_HEAD: u64 = 6;
 
@@ -1913,6 +1967,9 @@ fn read_line_at(path: &Path, offset: u64) -> Option<Vec<u8>> {
 }
 
 pub fn show(index: &Index, params: &ShowParams) -> Result<ShowResponse, SearchError> {
+    if params.outline == Some(true) {
+        return show_outline(index, params);
+    }
     let (file_id, row) = resolve_session(index, params.session.trim())?;
     let total: u64 = index
         .conn
@@ -1994,6 +2051,7 @@ pub fn show(index: &Index, params: &ShowParams) -> Result<ShowResponse, SearchEr
             text: cut,
             truncated: was_truncated || was_cut,
             focus,
+            tools_after: None,
         });
     }
     let exe = current_exe_string();
@@ -2017,9 +2075,219 @@ pub fn show(index: &Index, params: &ShowParams) -> Result<ShowResponse, SearchEr
             to_seq: messages.last().map_or(0, |m| m.seq),
             total_messages: total,
         },
+        outline: None,
         session: info,
         messages,
     })
+}
+
+fn show_outline(index: &Index, params: &ShowParams) -> Result<ShowResponse, SearchError> {
+    let (file_id, row) = resolve_session(index, params.session.trim())?;
+    let mut stmt = index.conn.prepare(
+        "SELECT seq, kind, ts, text, truncated FROM messages \
+         WHERE file_id=?1 ORDER BY seq",
+    )?;
+    let raw_rows: Vec<(u64, String, Option<String>, String, bool)> = stmt
+        .query_map([file_id], |r| {
+            Ok((
+                u64::try_from(r.get::<_, i64>(0)?).unwrap_or(0),
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get::<_, i64>(4)? != 0,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+
+    let total_messages = raw_rows.last().map_or(0, |r| r.0);
+    let mut total_tools = ToolCounts::default();
+    let mut dialogue: Vec<ShownMessage> = Vec::new();
+    let max_chars = params
+        .max_chars
+        .unwrap_or(OUTLINE_MAX_CHARS)
+        .clamp(40, DEFAULT_MAX_CHARS);
+
+    for (seq, kind, at, text, truncated) in raw_rows {
+        match kind.as_str() {
+            "user" | "assistant" => {
+                let redacted = redact(&text);
+                let flat: String = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
+                let (cut, was_cut) = cut_chars(&flat, max_chars);
+                dialogue.push(ShownMessage {
+                    seq,
+                    kind,
+                    at,
+                    text: cut,
+                    truncated: truncated || was_cut,
+                    focus: false,
+                    tools_after: None,
+                });
+            }
+            other => {
+                total_tools.record(other);
+                if let Some(last) = dialogue.last_mut() {
+                    let counts = last.tools_after.get_or_insert_with(ToolCounts::default);
+                    counts.record(other);
+                }
+            }
+        }
+    }
+    for msg in &mut dialogue {
+        if msg.tools_after.as_ref().is_some_and(ToolCounts::is_empty) {
+            msg.tools_after = None;
+        }
+    }
+
+    let total_dialogue = dialogue.len();
+    let exe = current_exe_string();
+    let mut info = row.info.clone();
+    info.title = info.title.map(|t| redact(&t).into_owned());
+    let mirror = index.data.mirror_path(&row.mirror_rel).map_or_else(
+        |_| row.mirror_rel.clone(),
+        |p| p.to_string_lossy().into_owned(),
+    );
+
+    let mut response = ShowResponse {
+        agentkb_marker: MARKER,
+        read_mode: index.read_mode,
+        data_as_of: index.data_as_of(),
+        resume: resume_for(&info, &exe),
+        paths: Paths {
+            mirror,
+            original: row.source_path,
+        },
+        range: Range {
+            from_seq: 0,
+            to_seq: 0,
+            total_messages,
+        },
+        outline: Some(OutlineInfo {
+            shown_dialogue: 0,
+            total_dialogue,
+            tool_use: total_tools.tool_use,
+            tool_result: total_tools.tool_result,
+            tool_error: total_tools.tool_error,
+            truncated: false,
+            next_from_seq: None,
+            note: None,
+        }),
+        session: info,
+        messages: Vec::new(),
+    };
+
+    if total_dialogue == 0 {
+        if let Some(outline) = response.outline.as_mut() {
+            outline.note = Some(if total_messages == 0 {
+                "Session has no messages.".into()
+            } else {
+                "No user or assistant messages in this session (tool rows only).".into()
+            });
+        }
+        return Ok(response);
+    }
+
+    // Reserve space for the header and the longest truncation note we may write,
+    // measured on the compact CLI JSON output.
+    let reserve_note = format!(
+        "Outline reached ~8 KB limit (showing {total_dialogue} of {total_dialogue} user/assistant messages, up to seq {total_messages}). Continue with `--outline --from {total_messages}`, jump to the end with `--outline --tail 10`, or inspect a spot with `--around <seq>`."
+    );
+    if let Some(outline) = response.outline.as_mut() {
+        outline.truncated = true;
+        outline.next_from_seq = Some(total_messages);
+        outline.note = Some(reserve_note);
+    }
+    response.range.from_seq = total_messages;
+    response.range.to_seq = total_messages;
+    let base_bytes = serde_json::to_string(&agent_json(&response, false)).map_or(0, |s| s.len());
+
+    let mut picked: Vec<ShownMessage> = Vec::new();
+    let mut used_bytes = base_bytes;
+    let mut truncated = false;
+    let mut next_from_seq: Option<u64> = None;
+    let mut note: Option<String> = None;
+
+    if params.from.is_none() && params.tail.is_some() {
+        let tail_limit = usize::try_from(params.tail.unwrap_or(0)).unwrap_or(0);
+        let start = dialogue.len().saturating_sub(tail_limit);
+        let slice = &dialogue[start..];
+        let mut budget_hit = false;
+        for msg in slice.iter().rev() {
+            let item_bytes = serde_json::to_string(msg).map_or(0, |s| s.len()) + 1;
+            if !picked.is_empty() && used_bytes + item_bytes > OUTLINE_BUDGET_BYTES {
+                budget_hit = true;
+                break;
+            }
+            used_bytes += item_bytes;
+            picked.push(msg.clone());
+        }
+        picked.reverse();
+        if budget_hit {
+            truncated = true;
+            let first_seq = picked.first().map_or(0, |m| m.seq);
+            note = Some(format!(
+                "Outline reached ~8 KB limit (showing last {} of {total_dialogue} user/assistant messages, from seq {first_seq}). Browse earlier turns with `--outline --from 1` or inspect a spot with `--around <seq>`.",
+                picked.len()
+            ));
+        }
+    } else {
+        let start = params
+            .from
+            .map_or(0, |from| dialogue.partition_point(|m| m.seq < from));
+        if start >= dialogue.len() {
+            let from = params.from.unwrap_or(0);
+            note = Some(format!(
+                "No user/assistant messages at or after seq {from}."
+            ));
+        } else {
+            let head_limit = params
+                .head
+                .map(|h| usize::try_from(h).unwrap_or(usize::MAX));
+            let mut budget_hit = false;
+            let mut stopped_at: Option<usize> = None;
+            for (offset, msg) in dialogue[start..].iter().enumerate() {
+                if head_limit.is_some_and(|limit| picked.len() >= limit) {
+                    stopped_at = Some(start + offset);
+                    break;
+                }
+                let item_bytes = serde_json::to_string(msg).map_or(0, |s| s.len()) + 1;
+                if !picked.is_empty() && used_bytes + item_bytes > OUTLINE_BUDGET_BYTES {
+                    budget_hit = true;
+                    stopped_at = Some(start + offset);
+                    break;
+                }
+                used_bytes += item_bytes;
+                picked.push(msg.clone());
+            }
+            if let Some(next_idx) = stopped_at {
+                if let Some(next_msg) = dialogue.get(next_idx) {
+                    truncated = true;
+                    next_from_seq = Some(next_msg.seq);
+                    let last_seq = picked.last().map_or(0, |m| m.seq);
+                    let reason = if budget_hit {
+                        "Outline reached ~8 KB limit"
+                    } else {
+                        "Outline limited by --head"
+                    };
+                    note = Some(format!(
+                        "{reason} (showing {} of {total_dialogue} user/assistant messages, up to seq {last_seq}). Continue with `--outline --from {}`, jump to the end with `--outline --tail 10`, or inspect a spot with `--around <seq>`.",
+                        picked.len(),
+                        next_msg.seq
+                    ));
+                }
+            }
+        }
+    }
+
+    response.range.from_seq = picked.first().map_or(0, |m| m.seq);
+    response.range.to_seq = picked.last().map_or(0, |m| m.seq);
+    if let Some(outline) = response.outline.as_mut() {
+        outline.shown_dialogue = picked.len();
+        outline.truncated = truncated;
+        outline.next_from_seq = next_from_seq;
+        outline.note = note;
+    }
+    response.messages = picked;
+    Ok(response)
 }
 
 pub fn show_in(data: &DataPaths, params: &ShowParams) -> Result<ShowResponse, SearchError> {
@@ -2237,6 +2505,16 @@ pub fn format_show_text(response: &ShowResponse) -> String {
         response.range.total_messages,
         local_time(response.data_as_of.as_deref())
     ));
+    if let Some(outline) = &response.outline {
+        out.push_str(&format!(
+            "outline: showing {} of {} user/assistant messages (tools: {} use, {} result, {} error)\n",
+            outline.shown_dialogue,
+            outline.total_dialogue,
+            outline.tool_use,
+            outline.tool_result,
+            outline.tool_error,
+        ));
+    }
     for m in &response.messages {
         out.push_str(&format!(
             "\n--- #{} {} {}{}{}\n{}\n",
@@ -2247,6 +2525,24 @@ pub fn format_show_text(response: &ShowResponse) -> String {
             if m.truncated { "  (truncated)" } else { "" },
             m.text
         ));
+        if let Some(tools) = &m.tools_after {
+            let mut parts = Vec::new();
+            if tools.tool_use > 0 {
+                parts.push(format!("{} use", tools.tool_use));
+            }
+            if tools.tool_result > 0 {
+                parts.push(format!("{} result", tools.tool_result));
+            }
+            if tools.tool_error > 0 {
+                parts.push(format!("{} error", tools.tool_error));
+            }
+            if !parts.is_empty() {
+                out.push_str(&format!("[tools: {}]\n", parts.join(", ")));
+            }
+        }
+    }
+    if let Some(note) = response.outline.as_ref().and_then(|o| o.note.as_deref()) {
+        out.push_str(&format!("\n{note}\n"));
     }
     out
 }

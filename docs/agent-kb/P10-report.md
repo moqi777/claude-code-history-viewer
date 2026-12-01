@@ -106,3 +106,51 @@
 - `agy` 在 Windows 上的命令名，以及续聊命令（现在沿用 Claude 那套单引号写法）能不能在 PowerShell 里直接跑。
 - Antigravity 开着时复制 summaries 库会不会被文件锁拒绝（被拒时退回 `immutable` 打开），以及 `file:///c%3A/...` 能不能正确转成 `C:\...`。
 - 模板版本号：Mac 6，Windows 7，都比原来加了 1。
+
+---
+
+## 5. 步骤 4：0.9.1 小改（Mac）
+
+基线 `d4dba77`，版本号升级至 `0.9.1`（`src-tauri/src/kb/mod.rs`、`src/kb/branding.ts`、`src/kb/fixtures.ts`）。
+
+### 5.1 改动内容
+
+1. **Antigravity 版 skill（`src-tauri/src/kb/skill.rs`）**：明确要求运行 AgentKB 命令时直接使用不带沙箱的方式（`BypassSandbox: true`），不要先在沙箱里试跑，并说明原因（沙箱里读不到 AgentKB 的设置文件和知识库目录，试跑只会报错重跑）。
+2. **`--kb-show --outline`（`src-tauri/src/kb/search.rs`、`src-tauri/src/kb/cli.rs`）**：
+   - 新增 `--outline` 开关与可选 `--from <seq>` 翻页参数（也兼容 `--head` / `--tail`、`--format json|text`）。
+   - 只列出 `user` / `assistant` 消息骨架：保留 `seq`、时间与折叠空白后的前约 200 字（`OUTLINE_MAX_CHARS = 200`）；`tool_use`、`tool_result`、`tool_error` 不输出正文，在顶层 `outline` 给全会话总数，并在对应对话消息后以可选 `tools_after` 给局部计数。
+   - 按 compact JSON 实测字节数控制整条输出在 `8 KB`（`OUTLINE_BUDGET_BYTES = 8192`）以内；超出时置 `outline.truncated = true`、给 `next_from_seq`，并在 `outline.note` 中给出继续办法（`--outline --from <seq>`、`--outline --tail 10` 或 `--around <seq>`）。
+   - 三个 skill 模板（Claude、Codex、Antigravity）第 4 步均改为：长会话或想先看全貌时先 `--outline`，再按关心的 `seq` 用 `--around` 展开；模板版本号加 1（Mac `6 → 7`，Windows `7 → 8`）。
+3. **App 标题副文字**：`common.appDescription` 5 种语言（`en`、`zh-CN`、`zh-TW`、`ja`、`ko`）全部加上 `Antigravity`。
+4. **单元测试**：
+   - `sync.rs` 新增 3 个 `--outline` 测试：长会话骨架与工具计数/不泄露工具正文、空会话与仅工具消息会话、超长输出 8 KB 上限与 `--from` 全量翻页 / `--tail` 行为；
+   - `skill.rs` 补充三目标模板 `--outline` / `--around` / `--from` 及 Antigravity `BypassSandbox`（且 Claude/Codex 不含）断言；
+   - `cli.rs` 补充 `--outline`、`--from` 参数解析断言。
+
+### 5.2 状态栏“已备份 452 个会话”核对结论
+
+**没有算错，无需改代码。**
+
+- **计算口径**：前端 `src/layouts/AppLayout.tsx`（第 159–163、885–886 行）在未选项目时，将 `overview.sessions_by_source` 各来源计数求和显示为“已备份 N 个会话”；后端 `src-tauri/src/kb/status.rs`（第 104 行）查询语句为：
+  `SELECT source, COUNT(*) FROM sessions WHERE cwd_excluded = 0 GROUP BY source`
+- **与 `files` 未删、`sessions` 全表的差异来源**：
+  1. `sessions` 全表与 `files` 全表 1:1 对应，包含两类特殊行：一是被 `exclude_cwd_prefixes` 排除的目录会话（`cwd_excluded = 1`，真实库当前共 30 条，均来自 `.../claude-code-history-viewer/scratch`：Claude 15 + Codex 15）；二是源文件已删除但备份仍在库里的会话（`source_status = 'deleted'`，真实库当前共 6 条，均未被排除）。
+  2. `files` 未删 = `sessions` 全表 − 6 条已删源会话（当时 `483 − 6 = 477`；当前实查 `536 − 6 = 530`）。
+  3. 状态栏口径与首页状态卡片 `sessions_by_source` 保持一致：计入已删源但备份仍在库里的会话，同时排除 `cwd_excluded = 1` 的隐藏测试目录（当前实查 `536 − 30 = 506`：Antigravity 29 + Claude 150 + Codex 327；当时 `483 − 452 = 31`，差额主要即这 30 条排除目录会话，另 1 条为界面状态尚未刷新期间后台新收 1 条或当时排除目录多 1 条所致）。
+
+### 5.3 检查、打包与只读核验
+
+- **7 项检查**（已 `unset` 大小写 `http_proxy` / `https_proxy` / `all_proxy`）：
+  - `pnpm tsc --build .`：通过
+  - `pnpm exec vitest run`：通过（150 个文件，1599 passed）
+  - `pnpm lint`：通过
+  - `pnpm run i18n:validate`：通过（5 种语言各 1990 键）
+  - `cargo fmt --all -- --check`：通过
+  - `cargo clippy --all-targets --all-features -- -D warnings`：通过
+  - `cargo test -- --test-threads=1`：通过（lib 1592 passed + 集成测试 18 passed，0 failed，16 ignored）
+- **Mac 打包**（`pnpm exec tauri build --bundles app`）：
+  - 路径：`src-tauri/target/release/bundle/macos/AgentKB.app`
+  - 签名：ad-hoc，`codesign --verify --deep --strict` 通过
+  - 主程序 SHA-256：`3621f8263061daeb0e33201fe9935b1403a37301f1cf3bdcda9ca8a96bc84c54`（62,016,128 字节）
+  - **未安装到 `/Applications`**；真实 `~/AgentKB` 与 `~/.gemini` 保持只读。
+- **真实库副本端到端核验**：用 `sqlite3 mode=ro .backup` 将 `kb.db` 备份到 `/private/tmp/p10step4_ro`，对最长会话（6,293 条消息、1,755 条对话、4,478 条工具行）实测新包 `--kb-show <id> --outline`：第 1 页返回 23 条对话、8,070 字节（≤ 8 KB），`next_from_seq = 94`；按提示 `--from 94` 翻第 2 页返回 23 条对话、8,024 字节。测完已删除 `/private/tmp/p10step4_ro`。

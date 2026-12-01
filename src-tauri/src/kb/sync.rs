@@ -2830,6 +2830,305 @@ mod tests {
     }
 
     #[test]
+    fn show_outline_summarizes_long_session_and_counts_tools_without_bodies() {
+        let sb = Sandbox::new();
+        let long_reply = format!("长回复开头：{}", "说明文字".repeat(120));
+        let mut text = String::new();
+        for n in 1..=8 {
+            text += &user_line(
+                &format!("2026-01-01T00:0{n}:00Z"),
+                &format!("第 {n} 轮提问\n带换行内容"),
+            );
+            text += &tool_line(
+                &format!("2026-01-01T00:0{n}:01Z"),
+                &format!("t{n}a"),
+                &format!("secret-tool-cmd-{n}"),
+            );
+            text += &result_line(
+                &format!("2026-01-01T00:0{n}:02Z"),
+                &format!("t{n}a"),
+                &format!("secret-tool-output-{n}"),
+            );
+            if n == 2 {
+                text += &tool_line(
+                    &format!("2026-01-01T00:0{n}:03Z"),
+                    "t2err",
+                    "secret-err-cmd",
+                );
+                text += &(serde_json::json!({
+                    "type": "user",
+                    "timestamp": "2026-01-01T00:02:04Z",
+                    "message": {
+                        "role": "user",
+                        "content": [{
+                            "type": "tool_result",
+                            "tool_use_id": "t2err",
+                            "is_error": true,
+                            "content": "secret-tool-failure-body"
+                        }]
+                    }
+                })
+                .to_string()
+                    + "\n");
+            }
+            text += &assistant_line(
+                &format!("2026-01-01T00:0{n}:10Z"),
+                serde_json::json!([{"type":"text","text": if n == 1 { long_reply.clone() } else { format!("第 {n} 轮结论") }}]),
+            );
+        }
+        write(&sb.claude_file(), &text);
+        sb.sync();
+
+        let index = crate::kb::search::Index::open(&sb.env.data).unwrap();
+        let selector = format!("claude:{CLAUDE_ID}");
+        let resp = crate::kb::search::show(
+            &index,
+            &crate::kb::search::ShowParams {
+                session: selector,
+                outline: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let outline = resp.outline.as_ref().expect("outline info");
+        assert_eq!(outline.total_dialogue, 16);
+        assert_eq!(outline.shown_dialogue, 16);
+        assert!(!outline.truncated);
+        assert_eq!(outline.next_from_seq, None);
+        assert_eq!(outline.tool_use, 9);
+        assert_eq!(outline.tool_result, 8);
+        assert_eq!(outline.tool_error, 1);
+
+        assert_eq!(resp.messages.len(), 16);
+        assert!(resp
+            .messages
+            .iter()
+            .all(|m| m.kind == "user" || m.kind == "assistant"));
+        assert!(resp.messages.iter().all(|m| m.at.is_some()));
+
+        // Turn 1 user had 1 tool_use + 1 tool_result right after it.
+        let t1_tools = resp.messages[0].tools_after.as_ref().expect("turn 1 tools");
+        assert_eq!(
+            (t1_tools.tool_use, t1_tools.tool_result, t1_tools.tool_error),
+            (1, 1, 0)
+        );
+        // Turn 1 assistant exceeded ~200 chars and was trimmed with ellipsis.
+        let first_reply = &resp.messages[1];
+        assert!(first_reply.truncated);
+        assert!(first_reply.text.ends_with('…'));
+        assert_eq!(
+            first_reply.text.chars().count(),
+            crate::kb::search::OUTLINE_MAX_CHARS + 1
+        );
+        // Turn 2 user had 2 tool_uses, 1 tool_result, 1 tool_error.
+        let t2_tools = resp.messages[2].tools_after.as_ref().expect("turn 2 tools");
+        assert_eq!(
+            (t2_tools.tool_use, t2_tools.tool_result, t2_tools.tool_error),
+            (2, 1, 1)
+        );
+        // Assistant replies with no following tools omit tools_after.
+        assert!(resp.messages[1].tools_after.is_none());
+
+        // Tool command/result bodies must never appear in outline JSON or text.
+        let json_str = serde_json::to_string(&crate::kb::search::agent_json(&resp, false)).unwrap();
+        let text_out = crate::kb::search::format_show_text(&resp);
+        for forbidden in [
+            "secret-tool-cmd",
+            "secret-tool-output",
+            "secret-tool-failure-body",
+        ] {
+            assert!(!json_str.contains(forbidden), "leaked {forbidden} in json");
+            assert!(!text_out.contains(forbidden), "leaked {forbidden} in text");
+        }
+        assert!(text_out.contains("outline: showing 16 of 16"));
+        assert!(text_out.contains("[tools: 2 use, 1 result, 1 error]"));
+    }
+
+    #[test]
+    fn show_outline_handles_empty_and_tool_only_sessions() {
+        let sb = Sandbox::new();
+        // Metadata-only session: synced as a session row with zero messages.
+        let empty_id = "22222222-2222-4222-8222-222222222222";
+        let empty_path = sb
+            .claude
+            .join(format!("projects/-Users-me-proj/{empty_id}.jsonl"));
+        write(
+            &empty_path,
+            &(serde_json::json!({"type":"summary","summary":"空会话"}).to_string() + "\n"),
+        );
+        // Tool-only session: only tool_use + tool_result rows, no user/assistant text.
+        let tool_only_id = "33333333-3333-4333-8333-333333333333";
+        let tool_only_path = sb
+            .claude
+            .join(format!("projects/-Users-me-proj/{tool_only_id}.jsonl"));
+        write(
+            &tool_only_path,
+            &(tool_line("2026-01-01T00:00:01Z", "t1", "echo only-tool")
+                + &result_line("2026-01-01T00:00:02Z", "t1", "only-tool")),
+        );
+        sb.sync();
+
+        let index = crate::kb::search::Index::open(&sb.env.data).unwrap();
+        let empty_resp = crate::kb::search::show(
+            &index,
+            &crate::kb::search::ShowParams {
+                session: format!("claude:{empty_id}"),
+                outline: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(empty_resp.messages.is_empty());
+        assert_eq!(empty_resp.range.total_messages, 0);
+        let eo = empty_resp.outline.as_ref().unwrap();
+        assert_eq!(
+            (eo.shown_dialogue, eo.total_dialogue, eo.tool_use),
+            (0, 0, 0)
+        );
+        assert!(!eo.truncated);
+        assert!(eo
+            .note
+            .as_deref()
+            .is_some_and(|n| n.contains("no messages")));
+
+        let tool_resp = crate::kb::search::show(
+            &index,
+            &crate::kb::search::ShowParams {
+                session: format!("claude:{tool_only_id}"),
+                outline: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(tool_resp.messages.is_empty());
+        let to = tool_resp.outline.as_ref().unwrap();
+        assert_eq!((to.shown_dialogue, to.total_dialogue), (0, 0));
+        assert_eq!((to.tool_use, to.tool_result, to.tool_error), (1, 1, 0));
+        assert!(!to.truncated);
+        assert!(to.note.as_deref().is_some_and(|n| n.contains("tool rows")));
+    }
+
+    #[test]
+    fn show_outline_caps_huge_output_near_8kb_and_pages_with_from_and_tail() {
+        let sb = Sandbox::new();
+        let mut text = String::new();
+        let turns = 45usize;
+        for n in 1..=turns {
+            let mm = n / 60;
+            let ss = n % 60;
+            let ts_u = format!("2026-01-01T00:{mm:02}:{ss:02}Z");
+            let ts_a = format!("2026-01-01T01:{mm:02}:{ss:02}Z");
+            text += &user_line(
+                &ts_u,
+                &format!(
+                    "问题编号{n:02}：{}",
+                    "排查背景描述与日志上下文信息".repeat(25)
+                ),
+            );
+            text += &tool_line(&ts_u, &format!("u{n}"), "rg something");
+            text += &result_line(&ts_u, &format!("u{n}"), "match line");
+            text += &assistant_line(
+                &ts_a,
+                serde_json::json!([{"type":"text","text": format!("回答编号{n:02}：{}", "定位结论修复方案和验证结果".repeat(25))}]),
+            );
+        }
+        write(&sb.claude_file(), &text);
+        sb.sync();
+
+        let index = crate::kb::search::Index::open(&sb.env.data).unwrap();
+        let selector = format!("claude:{CLAUDE_ID}");
+
+        // Page through the whole session with `--outline` + `--from <next_from_seq>`.
+        let mut from: Option<u64> = None;
+        let mut seen_seqs = Vec::new();
+        let mut pages = 0usize;
+        loop {
+            pages += 1;
+            assert!(pages <= 20, "paging must converge");
+            let resp = crate::kb::search::show(
+                &index,
+                &crate::kb::search::ShowParams {
+                    session: selector.clone(),
+                    outline: Some(true),
+                    from,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let compact =
+                serde_json::to_string(&crate::kb::search::agent_json(&resp, false)).unwrap();
+            assert!(
+                compact.len() <= crate::kb::search::OUTLINE_BUDGET_BYTES,
+                "page {pages} exceeded 8 KB: {} bytes",
+                compact.len()
+            );
+            let outline = resp.outline.as_ref().unwrap();
+            assert_eq!(outline.total_dialogue, turns * 2);
+            assert_eq!(outline.tool_use, turns as u64);
+            assert_eq!(outline.tool_result, turns as u64);
+            assert!(!resp.messages.is_empty());
+            for m in &resp.messages {
+                seen_seqs.push(m.seq);
+            }
+            if outline.truncated {
+                let next = outline
+                    .next_from_seq
+                    .expect("truncated page gives next_from_seq");
+                assert!(next > resp.messages.last().unwrap().seq);
+                let note = outline.note.as_deref().expect("truncated page gives note");
+                assert!(note.contains(&format!("--outline --from {next}")));
+                assert!(note.contains("--around"));
+                from = Some(next);
+            } else {
+                assert_eq!(outline.next_from_seq, None);
+                break;
+            }
+        }
+        assert!(pages >= 2, "huge session must span multiple ~8 KB pages");
+        assert_eq!(seen_seqs.len(), turns * 2);
+        assert!(
+            seen_seqs.windows(2).all(|w| w[0] < w[1]),
+            "strictly increasing seqs"
+        );
+
+        // `--outline --tail` returns the final turns in order and also respects 8 KB.
+        let tail_small = crate::kb::search::show(
+            &index,
+            &crate::kb::search::ShowParams {
+                session: selector.clone(),
+                outline: Some(true),
+                tail: Some(4),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let tail_seqs: Vec<u64> = tail_small.messages.iter().map(|m| m.seq).collect();
+        assert_eq!(tail_seqs, seen_seqs[seen_seqs.len() - 4..]);
+        assert!(!tail_small.outline.as_ref().unwrap().truncated);
+
+        let tail_huge = crate::kb::search::show(
+            &index,
+            &crate::kb::search::ShowParams {
+                session: selector,
+                outline: Some(true),
+                tail: Some(80),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let compact_tail =
+            serde_json::to_string(&crate::kb::search::agent_json(&tail_huge, false)).unwrap();
+        assert!(compact_tail.len() <= crate::kb::search::OUTLINE_BUDGET_BYTES);
+        assert!(tail_huge.outline.as_ref().unwrap().truncated);
+        assert_eq!(
+            tail_huge.messages.last().unwrap().seq,
+            *seen_seqs.last().unwrap(),
+            "tail always keeps the very last dialogue message"
+        );
+    }
+
+    #[test]
     fn filters_relaxed_matching_and_grouping() {
         let sb = Sandbox::new();
         write(

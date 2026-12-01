@@ -14,7 +14,7 @@ use super::sync::{self, KbEnv};
 
 const USAGE: &str = "usage: --kb-sync | --kb-reindex | --kb-backup | --kb-move-data <new dir> \
 | --kb-schedule install|uninstall|status|ensure | --kb-search \"<words>\" [options] \
-| --kb-show <source:session-id> [--around <seq>] [options] | --kb-skill-print claude|codex|antigravity \
+| --kb-show <source:session-id> [--around <seq>|--outline [--from <seq>]] [options] | --kb-skill-print claude|codex|antigravity \
 | --kb-digest --auto|--all|--session <source:session-id> [--once]|--test \
 | --kb-embed --auto|--all|--status|--test | --kb-shrink --all|--status \
 | --kb-export <file.agentkb> [--overwrite] [--no-vectors] \
@@ -488,7 +488,7 @@ fn run_search_command(args: &[String]) -> i32 {
     }
 }
 
-/// `--kb-show <session>`: the messages around a hit.
+/// `--kb-show <session>`: the messages around a hit, or `--outline` for a skeleton.
 fn run_show_command(args: &[String]) -> i32 {
     let flags = match parse_flags(
         args,
@@ -497,11 +497,12 @@ fn run_show_command(args: &[String]) -> i32 {
             "context",
             "head",
             "tail",
+            "from",
             "kinds",
             "max-chars",
             "format",
         ],
-        &["full", "verbose"],
+        &["full", "verbose", "outline"],
     ) {
         Ok(flags) => flags,
         Err(e) => return usage_error(&e),
@@ -515,6 +516,7 @@ fn run_show_command(args: &[String]) -> i32 {
         Option<usize>,
         Option<usize>,
         Option<usize>,
+        Option<usize>,
     );
     let numbers = (|| -> Result<Numbers, String> {
         Ok((
@@ -522,10 +524,11 @@ fn run_show_command(args: &[String]) -> i32 {
             flags.number("context")?,
             flags.number("head")?,
             flags.number("tail")?,
+            flags.number("from")?,
             flags.number("max-chars")?,
         ))
     })();
-    let (around, context, head, tail, max_chars) = match numbers {
+    let (around, context, head, tail, from, max_chars) = match numbers {
         Ok(n) => n,
         Err(e) => return usage_error(&e),
     };
@@ -538,6 +541,8 @@ fn run_show_command(args: &[String]) -> i32 {
         kinds: flags.list("kinds"),
         max_chars,
         full: flags.switches.contains("full").then_some(true),
+        outline: flags.switches.contains("outline").then_some(true),
+        from: from.map(|n| n as u64),
     };
     let format = flags.values.get("format").map_or("json", String::as_str);
     let data = match data_paths() {
@@ -897,5 +902,24 @@ mod tests {
             .unwrap()
             .number("limit")
             .is_err());
+
+        let show_flags = parse_flags(
+            &args(&["claude:12345678", "--outline", "--from", "42"]),
+            &[
+                "around",
+                "context",
+                "head",
+                "tail",
+                "from",
+                "kinds",
+                "max-chars",
+                "format",
+            ],
+            &["full", "verbose", "outline"],
+        )
+        .unwrap();
+        assert_eq!(show_flags.positional, vec!["claude:12345678"]);
+        assert!(show_flags.switches.contains("outline"));
+        assert_eq!(show_flags.number("from").unwrap(), Some(42));
     }
 }
