@@ -1,0 +1,9 @@
+docs/agent-kb/P10-antigravity.md
+  ai_agent 72-89
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.11",
+  "base_commit_sha": "d4dba77356b25694c834baf93be492e0bae8d932",
+  "prompts": {}
+}
