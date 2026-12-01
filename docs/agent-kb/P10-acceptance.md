@@ -28,3 +28,10 @@
 - [ ] 在 Antigravity 里问一个以前的问题，确认它通过 skill 搜到（第一次调命令时点确认）
 - [ ] Windows 步骤（报告第 4 节四项实测）
 - [ ] 验收完删测试会话 `7c44d2f5…`
+
+## 4. 0.9.1 小改（步骤 4，`34f5eae`，由 Antigravity CLI 执行）
+
+- 用户要求改由 Antigravity 当执行 AI：leader 用 agent-call 开前台会话 `09d853b4…`，约 22 分钟完成
+- 执行方：7 项全过（vitest 1599、cargo test 1592 + 18）；主程序 SHA-256 `3621f826…4c54`；状态栏数字没算错（排除目录的 30 个会话不计入，含原文件已删的）
+- leader 核查：哈希、签名一致，工作区干净；5 种语言标题副文字都加了 Antigravity；三个 skill 模板 template 7，都有 `--outline`，Antigravity 版写明 `BypassSandbox`；真实库上 `--outline` 打开 159 条消息的会话 0.01 秒、输出 7.7 KB，超出时给出 `--from` 和 `--tail` 的继续办法
+- [ ] 用户批准后安装 0.9.1，设置页更新三个 skill
