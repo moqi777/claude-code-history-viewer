@@ -69,3 +69,21 @@
 - 7 项检查全过；Mac 打包；写 `P10-report.md`，推送后**停下**
 
 不要安装到 `/Applications`；真实 `~/AgentKB` 只读；`~/.gemini` 只读（不再放测试 skill，skill 安装放到临时 HOME 里测）。
+
+## 7. 步骤 4：0.9.1 小改（Mac，Windows 步骤之前）
+
+12-01 Mac 装了 0.9.0，用户在 Antigravity CLI 里用 skill 实测：能找到，但一轮回答花了约 2.5 分钟。leader 查了那次的记录（`~/.gemini/antigravity-cli/brain/de659e59…`）：
+
+- AgentKB 本身不慢：本机 `--kb-show` 0.03 秒、`--kb-search` 1.8 秒
+- 第一次搜索在沙箱里跑，读不到 `~/Library/Application Support/agent-kb/config.json`，报错后才用 `BypassSandbox` 重跑
+- 一个 119 条消息的会话分 4 次 `--around` 才看全，每次输出 15–22 KB 被截断，还要再读落盘文件
+- 其余等待多半是用户逐条确认命令（并行 3 条约 7 秒一条回来），已让用户选"总是允许"，不用改代码
+
+要做的：
+
+1. **Antigravity 版 skill**：写明运行 AgentKB 命令时直接用不带沙箱的方式（`BypassSandbox`），并说明原因（沙箱里读不到设置）
+2. **`--kb-show --outline`**：只列会话的骨架，每条用户提问和助手回复给 `seq`、时间和前约 200 字，工具调用和结果只计数，不给正文；整个输出控制在约 8 KB 以内，超出时说明并给出继续的办法。三个 skill 模板都改成：会话较长时先 `--outline` 再按 `--around` 展开。模板版本号加 1
+3. **App 标题副文字**：`common.appDescription` 5 种语言都加上 Antigravity
+4. **顺手核对**：0.9.0 状态栏写"已备份 452 个会话"，库里 `files` 477 个未删、`sessions` 483 个。查清这个数是怎么算的；算错了就改，没错就在报告里说明
+
+版本 0.9.1。测试补上 `--outline`（长会话、空会话、超长输出）和 skill 模板的生成；7 项检查全过；Mac 打包；结果追加到 `P10-report.md`，推送后**停下**。不装 `/Applications`，真实 `~/AgentKB`、`~/.gemini` 只读。
