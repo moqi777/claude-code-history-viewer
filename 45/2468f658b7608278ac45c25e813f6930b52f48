@@ -1,0 +1,11 @@
+docs/agent-kb/P11-antigravity-digest.md
+  ai_agent 1-29
+docs/agent-kb/PLAN.md
+  ai_agent 68-69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.11",
+  "base_commit_sha": "452468f658b7608278ac45c25e813f6930b52f48",
+  "prompts": {}
+}
