@@ -87,3 +87,41 @@
 4. **顺手核对**：0.9.0 状态栏写"已备份 452 个会话"，库里 `files` 477 个未删、`sessions` 483 个。查清这个数是怎么算的；算错了就改，没错就在报告里说明
 
 版本 0.9.1。测试补上 `--outline`（长会话、空会话、超长输出）和 skill 模板的生成；7 项检查全过；Mac 打包；结果追加到 `P10-report.md`，推送后**停下**。不装 `/Applications`，真实 `~/AgentKB`、`~/.gemini` 只读。
+
+## 8. 步骤 5：Windows（0.9.1）
+
+Mac 已装 0.9.1（`34f5eae`）。Windows 现在由 Antigravity 当执行 AI（11 月底起 Windows 上 Claude、Codex 暂时不能用）。用户 12 月初重启过 Windows。
+
+### 8.1 先做：重启后定时收集是否自动恢复（只读）
+
+补 `P7-item10-check.md` 当时证据不足的那项。只读查：
+- 最近一次开机时间、开机后第一次登录时间（System 日志、`Win32_OperatingSystem.LastBootUpTime`）
+- 任务 `\io.github.moqi777.agentkb.sync` 的历史和 `D:\AgentKB\kb.db` 的 `sync_runs`：登录后第一次收集是什么时候、`trigger`、`ok`；用户手动打开 AgentKB 是在这之前还是之后（看 `AgentKB.exe` 进程启动时间或日志）
+- 结论写进 `P7-item10-check.md` 末尾新的一节：通过 / 不通过 / 仍证据不足，附时间对照表
+
+### 8.2 合并和检查
+
+- `agent-kb-win` 上合并 `origin/agent-kb`（应能快进到包含 `34f5eae` 及之后文档的提交）
+- 照以前的做法：`.cargo/with-build-storage.ps1` 把 Cargo 输出和临时文件放到 `D:\AgentKB-build`，Cargo `-j 2`，Rust 测试 `--test-threads=1`；7 项检查全过
+
+### 8.3 Windows 上实测（`P10-report.md` 第 4 节留下的）
+
+用本次 release 的 `AgentKB.exe` 和隔离的临时库（`D:\AgentKB-build\p91\` 下；真实 `D:\AgentKB` 只读）：
+1. Antigravity 在 Windows 上的两个记录目录实际在哪，0.9.1 能不能都扫到、会话数对不对
+2. skill 目录：照 Mac 的做法在候选目录各放一个临时测试 skill，CLI 和桌面版各确认一次谁能看到，测完删干净（允许写 `%USERPROFILE%\.gemini` 下这几个测试目录，别的不动）
+3. CLI 命令名（`agy` / `agy.exe`），续聊命令在 PowerShell 里能不能直接运行：在临时目录开一个新的测试会话来试，不要续用户真实的会话
+4. Antigravity 开着时复制 `conversation_summaries.db` 会不会被文件锁拒绝，0.9.1 是否照设计退回或跳过、收集不失败
+5. `workspace_uris` 的 `file:///c%3A/...` 是否正确转成 `C:\...`
+6. 旧的 Claude、Codex 搜索：升级前后结果一致（用 0.8.0 和 0.9.1 各搜几句以前常用的话，JSON 对比）
+
+注意：库里存的是源文件的绝对路径，隔离测试时 Claude、Codex 的来源目录要指向真实目录（只读），只换数据目录，否则会出现大量 `UNIQUE constraint failed: files.mirror_rel`，那是测试方法问题。
+
+### 8.4 打包和报告
+
+- 出 NSIS 安装包，文件名标 0.9.1，给出 SHA-256；**不运行安装包**
+- 写 `docs/agent-kb/P10-windows.md`（8.1 的结论单独写进 `P7-item10-check.md`），提交推送到 `origin/agent-kb-win`，**停下**
+- 顺带说明：Windows 上 Claude、Codex 不能用时，每日整理现在是什么状态（只报告，不处理）
+
+### 8.5 不能做的
+
+不安装、不重启、不改任务计划、不写真实 `D:\AgentKB\kb.db`、不改 Antigravity 的设置；只推 `origin`，不推 upstream；删除命令带变量时先核对路径确实在 `D:\AgentKB-build` 下。
