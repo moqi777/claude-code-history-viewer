@@ -65,7 +65,8 @@
 | 6.2 | 搜索框打字被打断 | ✅ 已验收并安装 0.6.3，见 `P6.2-acceptance.md` |
 | 7 | Windows 版 | ✅ 已验收（Mac/Windows 均 0.7.6），见 `P7-acceptance.md`；重启一项按配置核对通过 |
 | 8 | 旧备份压缩存放 | ✅ P8a（0.6.4）、P8b（0.8.0）已验收，Mac 和 Windows 均已安装，见 `P8a-acceptance.md`、`P8b-acceptance.md` |
-| 10 | 接入 Antigravity | 调查中，`P10-antigravity.md`；排在第 9 期之前 |
+| 10 | 接入 Antigravity | ✅ Mac 0.9.1 已装；Windows 0.9.1 包已验，改为等 0.9.2 一起装，见 `P10-acceptance.md` |
+| 11 | Antigravity 当整理引擎 | 设计中，`P11-antigravity-digest.md` |
 | **9** | **团队共享** | 方案稿 `P9-team-sharing.md`，待用户确认后拆 9a–9d |
 
 ### 第 4 期整理规则（已和用户确认，先记在这里）
