@@ -182,9 +182,11 @@ export interface KbDigestConfig {
   max_chunks_per_session: number;
   /** Codex only; empty = its default. Kept in `config.json`, not shown. */
   codex_reasoning: string;
+  /** Antigravity only (`--effort`); empty = its default. Kept in `config.json`, not shown. */
+  antigravity_effort?: string;
 }
 
-export type KbDigestEngine = "claude" | "codex";
+export type KbDigestEngine = "claude" | "codex" | "antigravity";
 
 export interface KbConfig {
   version: number;

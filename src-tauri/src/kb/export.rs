@@ -70,6 +70,7 @@ pub fn portable_settings(config: &KbConfig) -> PortableSettings {
             min_messages: d.min_messages,
             max_chunks_per_session: d.max_chunks_per_session,
             codex_reasoning: d.codex_reasoning.clone(),
+            antigravity_effort: d.antigravity_effort.clone(),
         },
     }
 }

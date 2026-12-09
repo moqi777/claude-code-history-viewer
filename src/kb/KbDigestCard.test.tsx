@@ -165,4 +165,18 @@ describe("KbDigestCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "kb.digest.retry" }));
     await waitFor(() => expect(mocks.toast.info).toHaveBeenCalledWith("kb.digest.toast.nothing.up_to_date"));
   });
+
+  it("shows Antigravity in the pause notice and confirmation dialog", async () => {
+    mocks.api.digestEstimateAll.mockResolvedValue({
+      sessions: 4, calls: 4, input_tokens: 40_000, minutes: 2, engine: "antigravity", model: "",
+    });
+    show({
+      engine: "antigravity",
+      paused: { reason: "config", until: "2026-10-16T05:00:00Z", message: "cannot find the agy command" },
+    });
+    expect(screen.getByText(/kb\.digest\.paused\.config/).textContent).toContain("kb.digest.engine.antigravity");
+    fireEvent.click(screen.getByRole("button", { name: "kb.digest.runAll" }));
+    const using = await screen.findByText(/kb\.digest\.confirm\.using/);
+    expect(using.textContent).toContain("kb.digest.engine.antigravity");
+  });
 });

@@ -125,6 +125,10 @@ const fn default_on() -> bool {
     true
 }
 
+fn default_low() -> String {
+    "low".into()
+}
+
 /// The settings that mean the same on another machine.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -138,6 +142,9 @@ pub struct PortableDigest {
     pub min_messages: usize,
     pub max_chunks_per_session: usize,
     pub codex_reasoning: String,
+    /// Files from before 0.9.2 do not have it: defaults to `"low"`.
+    #[serde(default = "default_low")]
+    pub antigravity_effort: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -830,5 +837,45 @@ mod tests {
                 .code,
             "cancelled"
         );
+    }
+
+    #[test]
+    fn portable_digest_preserves_antigravity_effort_and_defaults_for_old_packages() {
+        // Older package without `antigravity_effort` -> defaults to "low".
+        let old: PortableDigest =
+            serde_json::from_str(r#"{"engine":"claude","codex_reasoning":"low"}"#).unwrap();
+        assert_eq!(old.antigravity_effort, "low");
+
+        // Explicit empty string (user opted out of --effort) survives round-trip.
+        let explicit_empty: PortableDigest = serde_json::from_str(
+            r#"{"engine":"antigravity","codex_reasoning":"low","antigravity_effort":""}"#,
+        )
+        .unwrap();
+        assert_eq!(explicit_empty.antigravity_effort, "");
+
+        let mut cfg = crate::kb::config::KbConfig::default();
+        cfg.digest.engine = "antigravity".into();
+        cfg.digest.antigravity_effort = "medium".into();
+        let portable = crate::kb::export::portable_settings(&cfg);
+        assert_eq!(portable.digest.engine, "antigravity");
+        assert_eq!(portable.digest.antigravity_effort, "medium");
+
+        let local = crate::kb::import::LocalPaths {
+            os: std::env::consts::OS.into(),
+            home: "/h".into(),
+            claude: None,
+            codex: None,
+            antigravity: None,
+            data_dir: "/d".into(),
+        };
+        let (merged, _) = crate::kb::import::merge_settings(
+            &crate::kb::config::KbConfig::default(),
+            true,
+            &portable,
+            &SourceDevice::default(),
+            &local,
+        );
+        assert_eq!(merged.digest.engine, "antigravity");
+        assert_eq!(merged.digest.antigravity_effort, "medium");
     }
 }

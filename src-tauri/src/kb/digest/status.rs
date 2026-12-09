@@ -278,12 +278,18 @@ pub fn test_call(env: &DigestEnv) -> TestReport {
     };
     let shown = Some(cli.display().to_string());
     let work = env.data.digest_work();
+    let reasoning = match kind {
+        Engine::Codex => env.config.codex_reasoning.as_str(),
+        Engine::Antigravity => env.config.antigravity_effort.as_str(),
+        Engine::Claude => "",
+    };
     match engine::run(&Call {
         engine: kind,
         cli: &cli,
         model: &env.config.model,
-        reasoning: &env.config.codex_reasoning,
+        reasoning,
         work_dir: &work,
+        antigravity_root: env.antigravity_root.as_deref(),
         system_prompt: engine::SYSTEM_PROMPT,
         input: TEST_INPUT,
         timeout: env.call_timeout,

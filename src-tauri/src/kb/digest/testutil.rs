@@ -198,4 +198,12 @@ impl FakeAi {
             .trim()
             .to_string()
     }
+
+    pub fn cleaned(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("cleaned"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
 }

@@ -299,6 +299,10 @@ pub fn merge_settings(
             merged.digest.min_messages = d.min_messages;
             merged.digest.max_chunks_per_session = d.max_chunks_per_session;
             merged.digest.codex_reasoning.clone_from(&d.codex_reasoning);
+            merged
+                .digest
+                .antigravity_effort
+                .clone_from(&d.antigravity_effort);
         }
     }
     (merged, added)

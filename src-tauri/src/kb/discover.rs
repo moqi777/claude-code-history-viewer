@@ -8,6 +8,8 @@
 //! `~/.gemini` for both stores (desktop app and CLI). Symlinks are never
 //! followed.
 
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -15,9 +17,17 @@ use serde::Serialize;
 use walkdir::WalkDir;
 
 use super::config::{SourceRoots, ANTIGRAVITY_STORES};
+use super::digest::engine::ANTIGRAVITY_SENTINEL;
 use super::Source;
-use crate::providers::antigravity_steps::{BRAIN_DIR, TRANSCRIPT_DIR, TRANSCRIPT_FILE};
+use crate::providers::antigravity_steps::{
+    parse_step, StepKind, BRAIN_DIR, TRANSCRIPT_DIR, TRANSCRIPT_FILE,
+};
 use crate::providers::codex as codex_provider;
+
+/// Maximum bytes inspected from the first line of an `antigravity-cli`
+/// transcript when checking for the internal digest sentinel. Covers a full
+/// digest chunk (50k chars UTF-8 + JSON escaping) while bounding memory.
+const MAX_SENTINEL_LINE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct SourceFile {
@@ -252,6 +262,7 @@ fn scan_antigravity_store(gemini: &Path, store: &str, exclude: &[String], out: &
         if super::paths::is_link_or_junction(&file)
             || !file.is_file()
             || is_excluded(&file, exclude)
+            || (store == "antigravity-cli" && is_antigravity_digest_transcript(&file))
         {
             continue;
         }
@@ -266,6 +277,41 @@ fn scan_antigravity_store(gemini: &Path, store: &str, exclude: &[String], out: &
     if complete {
         out.complete_roots.push(brain);
     }
+}
+
+/// Inspect only the first line of an `antigravity-cli` `transcript_full.jsonl`
+/// to detect `AgentKB`'s own headless digest conversations (defense against a
+/// collection racing with a running digest or crash leftovers). Any read or
+/// parse error returns `false` so a real user session is never skipped.
+fn is_antigravity_digest_transcript(path: &Path) -> bool {
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    let mut reader = BufReader::new(file.take(MAX_SENTINEL_LINE_BYTES));
+    let mut first_line = Vec::new();
+    let Ok(n) = reader.read_until(b'\n', &mut first_line) else {
+        return false;
+    };
+    if n == 0 {
+        return false;
+    }
+    let Some(step) = parse_step(&first_line) else {
+        return false;
+    };
+    if step.kind() != StepKind::UserInput {
+        return false;
+    }
+    let Some(content) = step.content.as_deref() else {
+        return false;
+    };
+    let body = content
+        .strip_prefix("<USER_REQUEST>\n")
+        .or_else(|| content.strip_prefix("<USER_REQUEST>\r\n"))
+        .unwrap_or(content);
+    let Some(rest) = body.strip_prefix(ANTIGRAVITY_SENTINEL) else {
+        return false;
+    };
+    rest.is_empty() || rest.starts_with('\n') || rest.starts_with("\r\n")
 }
 
 fn push_file(out: &mut Discovery, source: Source, path: &Path, mirror_rel: &str, compressed: bool) {
@@ -513,5 +559,129 @@ mod tests {
             "must not declare anything deleted"
         );
         assert_eq!(found.errors.len(), 1);
+    }
+
+    #[test]
+    fn antigravity_digest_sentinel_is_skipped_without_touching_normal_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let gemini = dir.path().join(".gemini");
+        let write_tx = |store: &str, id: &str, body: &str| {
+            let path = gemini
+                .join(store)
+                .join("brain")
+                .join(id)
+                .join(".system_generated/logs/transcript_full.jsonl");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        };
+
+        // 1. Wrapped digest transcript (real agy format) -> skipped.
+        write_tx(
+            "antigravity-cli",
+            "digest-wrapped",
+            &format!(
+                "{}\n",
+                serde_json::json!({
+                    "step_index": 0,
+                    "source": "USER_EXPLICIT",
+                    "type": "USER_INPUT",
+                    "status": "DONE",
+                    "content": format!("<USER_REQUEST>\n{ANTIGRAVITY_SENTINEL}\n<session>foo</session>\n</USER_REQUEST>")
+                })
+            ),
+        );
+        // 2. Large (~120 KB) wrapped digest transcript -> still skipped.
+        let big_body = "中".repeat(40_000);
+        write_tx(
+            "antigravity-cli",
+            "digest-large",
+            &format!(
+                "{}\n",
+                serde_json::json!({
+                    "step_index": 0,
+                    "source": "USER_EXPLICIT",
+                    "type": "USER_INPUT",
+                    "status": "DONE",
+                    "content": format!("<USER_REQUEST>\n{ANTIGRAVITY_SENTINEL}\n{big_body}\n</USER_REQUEST>")
+                })
+            ),
+        );
+        // 3. Normal user session mentioning sentinel in the middle -> kept.
+        write_tx(
+            "antigravity-cli",
+            "user-mentions-sentinel",
+            &format!(
+                "{}\n",
+                serde_json::json!({
+                    "step_index": 0,
+                    "source": "USER_EXPLICIT",
+                    "type": "USER_INPUT",
+                    "status": "DONE",
+                    "content": format!("<USER_REQUEST>\nExplain how {ANTIGRAVITY_SENTINEL} works\n</USER_REQUEST>")
+                })
+            ),
+        );
+        // 4. Sentinel only on line 2 (not line 1) -> kept.
+        write_tx(
+            "antigravity-cli",
+            "sentinel-on-line-2",
+            &format!(
+                "{}\n{}\n",
+                serde_json::json!({
+                    "step_index": 0,
+                    "source": "USER_EXPLICIT",
+                    "type": "USER_INPUT",
+                    "status": "DONE",
+                    "content": "<USER_REQUEST>\nhello\n</USER_REQUEST>"
+                }),
+                serde_json::json!({
+                    "step_index": 1,
+                    "source": "USER_EXPLICIT",
+                    "type": "USER_INPUT",
+                    "status": "DONE",
+                    "content": format!("<USER_REQUEST>\n{ANTIGRAVITY_SENTINEL}\n</USER_REQUEST>")
+                })
+            ),
+        );
+        // 5. Corrupt first line -> kept (never silently skip unreadable user data).
+        write_tx("antigravity-cli", "corrupt-first-line", "{not valid json\n");
+        // 6. Desktop store -> sentinel filter only targets antigravity-cli, kept.
+        write_tx(
+            "antigravity",
+            "desktop-session",
+            &format!(
+                "{}\n",
+                serde_json::json!({
+                    "step_index": 0,
+                    "source": "USER_EXPLICIT",
+                    "type": "USER_INPUT",
+                    "status": "DONE",
+                    "content": format!("<USER_REQUEST>\n{ANTIGRAVITY_SENTINEL}\n</USER_REQUEST>")
+                })
+            ),
+        );
+
+        let found = discover(
+            &SourceRoots {
+                antigravity: Some(gemini),
+                ..SourceRoots::default()
+            },
+            &[],
+        );
+        let mut ids: Vec<&str> = found
+            .files
+            .iter()
+            .map(|f| f.mirror_rel.split('/').nth(3).unwrap())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            vec![
+                "corrupt-first-line",
+                "desktop-session",
+                "sentinel-on-line-2",
+                "user-mentions-sentinel",
+            ]
+        );
     }
 }

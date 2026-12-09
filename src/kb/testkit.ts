@@ -90,6 +90,7 @@ export const configFixture = (patch: Partial<KbConfig> = {}): KbConfig => ({
     min_messages: 4,
     max_chunks_per_session: 3,
     codex_reasoning: "",
+    antigravity_effort: "low",
   },
   semantic: { enabled: false, source: "modelscope" },
   ...patch,

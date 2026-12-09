@@ -90,6 +90,9 @@ type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 pub struct DigestEnv {
     pub data: DataPaths,
     pub config: DigestConfig,
+    /// Antigravity root (`~/.gemini` or configured override) for cleaning up
+    /// headless digest transcripts.
+    pub antigravity_root: Option<PathBuf>,
     /// A clock, so tests can run "overnight" in a moment.
     pub now: Clock,
     pub tz: FixedOffset,
@@ -104,6 +107,12 @@ impl DigestEnv {
         Self {
             data: DataPaths::new(config.data_dir.clone()),
             config: config.digest.clone(),
+            antigravity_root: config
+                .sources
+                .antigravity
+                .root
+                .clone()
+                .or_else(|| crate::utils::home_dir().map(|h| h.join(".gemini"))),
             now: Arc::new(Utc::now),
             tz: *chrono::Local::now().offset(),
             cancel: Arc::new(AtomicBool::new(false)),
@@ -781,12 +790,18 @@ fn digest_session(
         else {
             break;
         };
+        let reasoning = match ctx.engine {
+            Engine::Codex => env.config.codex_reasoning.as_str(),
+            Engine::Antigravity => env.config.antigravity_effort.as_str(),
+            Engine::Claude => "",
+        };
         let reply = engine::run(&Call {
             engine: ctx.engine,
             cli,
             model: &env.config.model,
-            reasoning: &env.config.codex_reasoning,
+            reasoning,
             work_dir: &env.data.digest_work(),
+            antigravity_root: env.antigravity_root.as_deref(),
             system_prompt: engine::SYSTEM_PROMPT,
             input: &chunk.text,
             timeout: env.call_timeout,

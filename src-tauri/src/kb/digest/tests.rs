@@ -52,6 +52,7 @@ impl Rig {
         DigestEnv {
             data: self.kb.data.clone(),
             config: self.cfg.clone(),
+            antigravity_root: Some(self.kb.dir.path().join(".gemini")),
             now: Arc::new(move || *clock.lock().unwrap()),
             tz: FixedOffset::east_opt(8 * 3600).unwrap(),
             cancel: Arc::new(AtomicBool::new(false)),
@@ -1234,4 +1235,99 @@ fn retrying_a_finished_session_says_why_with_a_code() {
     assert_eq!(blocker.map(|b| b.0), Some("up_to_date"));
     let missing = super::commands::session_blocker(&config, "claude", "nope").unwrap();
     assert_eq!(missing.map(|b| b.0), Some("not_indexed"));
+}
+
+// ---- P11: Antigravity as a digest engine (end-to-end with FakeAi)
+
+#[test]
+fn antigravity_engine_end_to_end_test_call_digest_pauses_and_redaction() {
+    // 1. test_call + single-session digest + sentinel + cleanup
+    let mut rig = Rig::new();
+    rig.cfg.engine = "antigravity".into();
+    rig.cfg.antigravity_effort = "low".into();
+    let gemini = rig.kb.dir.path().join(".gemini");
+    std::fs::write(
+        rig.ai.dir.join("agy-brain-root"),
+        gemini.to_string_lossy().as_ref(),
+    )
+    .unwrap();
+
+    let report = status::test_call(&rig.env());
+    assert!(report.ok, "{report:?}");
+    assert_eq!(report.input_tokens, 115);
+    assert_eq!(report.output_tokens, 20);
+    assert_eq!(rig.ai.cleaned(), vec!["fake-agy-conv-1"]);
+    assert!(!gemini
+        .join("antigravity-cli/brain/fake-agy-conv-1")
+        .exists());
+    assert!(rig
+        .ai
+        .args(1)
+        .windows(2)
+        .any(|w| w[0] == "--effort" && w[1] == "low"));
+
+    rig.session("ag-1", 6, "2026-10-15T14:00:00Z");
+    let summary = rig.run();
+    assert_eq!((summary.done, summary.failed, summary.retried), (1, 0, 0));
+    let notes = rig.note("ag-1").unwrap();
+    assert_eq!(notes.entries.len(), 1);
+    assert_eq!(notes.entries[0].engine.cli, "antigravity");
+    assert_eq!(notes.entries[0].engine.model, "default");
+    assert!(rig
+        .ai
+        .input(2)
+        .starts_with(&format!("{}\n", engine::ANTIGRAVITY_SENTINEL)));
+    assert_eq!(rig.ai.cleaned(), vec!["fake-agy-conv-1", "fake-agy-conv-2"]);
+    assert!(!gemini
+        .join("antigravity-cli/brain/fake-agy-conv-2")
+        .exists());
+
+    // 2. Leaky output is redacted before saving.
+    let mut rig = Rig::new();
+    rig.cfg.engine = "antigravity".into();
+    rig.session("ag-leak", 6, "2026-10-15T14:00:00Z");
+    rig.ai.mode("leaky");
+    let summary = rig.run();
+    assert_eq!(summary.done, 1);
+    let saved = rig.note("ag-leak").unwrap();
+    assert!(!saved.entries[0].solution.contains("hunter2hunter2"));
+
+    // 3. Quota -> pause (environmental, no attempts consumed).
+    let mut rig = Rig::new();
+    rig.cfg.engine = "antigravity".into();
+    rig.session("ag-q", 6, "2026-10-15T14:00:00Z");
+    rig.ai.mode("quota");
+    let summary = rig.run();
+    assert_eq!(summary.status, "paused");
+    assert_eq!(summary.pause_reason.as_deref(), Some("quota"));
+    assert_eq!(
+        rig.item_states(&summary.rounds[0]),
+        vec![("ag-q".into(), "pending".into(), 0)]
+    );
+
+    // 4. Auth -> pause (environmental, no attempts consumed).
+    let mut rig = Rig::new();
+    rig.cfg.engine = "antigravity".into();
+    rig.session("ag-a", 6, "2026-10-15T14:00:00Z");
+    rig.ai.mode("auth");
+    let summary = rig.run();
+    assert_eq!(summary.status, "paused");
+    assert_eq!(summary.pause_reason.as_deref(), Some("auth"));
+    assert_eq!(
+        rig.item_states(&summary.rounds[0]),
+        vec![("ag-a".into(), "pending".into(), 0)]
+    );
+
+    // 5. print_timeout -> treated as Timeout (non-environmental, retried).
+    let mut rig = Rig::new();
+    rig.cfg.engine = "antigravity".into();
+    rig.session("ag-t", 6, "2026-10-15T14:00:00Z");
+    rig.ai.mode("print_timeout");
+    let summary = rig.run();
+    assert_eq!(summary.status, "ok");
+    assert_eq!(summary.retried, 1);
+    assert_eq!(
+        rig.item_states(&summary.rounds[0]),
+        vec![("ag-t".into(), "pending".into(), 1)]
+    );
 }

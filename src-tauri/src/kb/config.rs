@@ -70,7 +70,7 @@ pub struct MirrorConfig {
 pub struct DigestConfig {
     /// Off until the user turns it on: the digest spends their own CLI quota.
     pub enabled: bool,
-    /// `claude` or `codex`.
+    /// `claude`, `codex` or `antigravity`.
     pub engine: String,
     /// Empty = the CLI's own default model.
     pub model: String,
@@ -90,6 +90,10 @@ pub struct DigestConfig {
     /// Codex only: its `model_reasoning_effort` (`low`, `medium`, `high`),
     /// empty = the CLI's own default. Not in the settings page.
     pub codex_reasoning: String,
+    /// Antigravity only: `--effort` (`none`, `low`, `medium`, `high`, `xhigh`,
+    /// `max`) when `model` is empty; empty = the CLI's own default. Not in the
+    /// settings page.
+    pub antigravity_effort: String,
 }
 
 impl Default for DigestConfig {
@@ -106,6 +110,7 @@ impl Default for DigestConfig {
             min_messages: 4,
             max_chunks_per_session: 3,
             codex_reasoning: "low".into(),
+            antigravity_effort: "low".into(),
         }
     }
 }
@@ -119,9 +124,9 @@ impl DigestConfig {
     }
 
     fn validate(&self) -> Result<(), String> {
-        if !matches!(self.engine.as_str(), "claude" | "codex") {
+        if !matches!(self.engine.as_str(), "claude" | "codex" | "antigravity") {
             return Err(format!(
-                "digest.engine must be claude or codex, got {:?}",
+                "digest.engine must be claude, codex or antigravity, got {:?}",
                 self.engine
             ));
         }
@@ -143,6 +148,15 @@ impl DigestConfig {
         ) {
             return Err(
                 "digest.codex_reasoning must be empty, minimal, low, medium or high".into(),
+            );
+        }
+        if !matches!(
+            self.antigravity_effort.as_str(),
+            "" | "none" | "low" | "medium" | "high" | "xhigh" | "max"
+        ) {
+            return Err(
+                "digest.antigravity_effort must be empty, none, low, medium, high, xhigh or max"
+                    .into(),
             );
         }
         if self.model.len() > 100 || self.model.chars().any(char::is_control) {
@@ -811,5 +825,37 @@ mod tests {
         assert_eq!(saved.mirror.target_dir, None);
         assert_eq!(saved.mirror.volume_uuid, None);
         assert_eq!(saved.mirror.volume_name, None);
+    }
+
+    #[test]
+    fn antigravity_digest_engine_and_effort_validate_and_default_from_old_config() {
+        let _home = sandbox_home();
+        let dir = tempfile::tempdir().unwrap();
+        // Old config without `antigravity_effort` defaults to "low".
+        let old = write(
+            dir.path(),
+            &serde_json::json!({
+                "version": 1,
+                "digest": { "engine": "antigravity" }
+            })
+            .to_string(),
+        );
+        let loaded = KbConfig::load_from(&old).unwrap();
+        assert_eq!(loaded.digest.engine, "antigravity");
+        assert_eq!(loaded.digest.antigravity_effort, "low");
+
+        for ok in ["", "none", "low", "medium", "high", "xhigh", "max"] {
+            let mut cfg = loaded.clone();
+            cfg.digest.antigravity_effort = ok.into();
+            cfg.validate().unwrap();
+        }
+        let mut bad_effort = loaded.clone();
+        bad_effort.digest.antigravity_effort = "turbo".into();
+        assert!(bad_effort.validate().is_err());
+
+        let mut bad_engine = loaded;
+        bad_engine.digest.engine = "gemini".into();
+        let err = bad_engine.validate().unwrap_err();
+        assert!(err.contains("antigravity"), "{err}");
     }
 }

@@ -278,6 +278,28 @@ describe("KbSettings", () => {
       });
     });
 
+    it("can pick Antigravity, pass its test, and save the agy CLI path", async () => {
+      mocks.api.digestDailyTokens.mockResolvedValue(null);
+      mocks.api.saveConfig.mockImplementation(async (config) => ({ config, schedule: null, schedule_error: null }));
+      await openSettings();
+      fireEvent.click(screen.getByRole("radio", { name: "kb.digest.engine.antigravity" }));
+      expect(enable().disabled).toBe(true);
+      mocks.api.digestTest.mockResolvedValue({
+        ok: true, kind: null, message: null, cli: "/Users/me/.local/bin/agy",
+        duration_ms: 8_000, input_tokens: 4166, output_tokens: 164, model: null,
+      });
+      fireEvent.click(screen.getByRole("button", { name: "kb.digest.field.test" }));
+      await waitFor(() => expect(enable().disabled).toBe(false));
+      fireEvent.click(enable());
+      fireEvent.click(save());
+      await waitFor(() => expect(mocks.api.saveConfig).toHaveBeenCalled());
+      const sent = mocks.api.saveConfig.mock.calls[0]?.[0].digest;
+      expect(sent).toMatchObject({
+        enabled: true, engine: "antigravity", cli_path: "/Users/me/.local/bin/agy",
+      });
+      expect(mocks.api.digestTest.mock.calls[0]?.[0].engine).toBe("antigravity");
+    });
+
     it("refuses a time or a session count the backend would reject", async () => {
       mocks.api.digestDailyTokens.mockResolvedValue(null);
       await openSettings();

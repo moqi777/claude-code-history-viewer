@@ -9,7 +9,7 @@ import { digestValid, timeValid } from "./logic";
 import type { KbConfig, KbDigestConfig, KbDigestEngine } from "./types";
 import { useTest } from "./useTest";
 
-const ENGINES: KbDigestEngine[] = ["claude", "codex"];
+const ENGINES: KbDigestEngine[] = ["claude", "codex", "antigravity"];
 
 /**
  * The daily digest's settings, shared by the settings page and the wizard.
