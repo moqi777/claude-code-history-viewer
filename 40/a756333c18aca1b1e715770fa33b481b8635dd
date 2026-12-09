@@ -1,0 +1,9 @@
+docs/agent-kb/P11-design-review.md
+  ai_agent 1-29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.11",
+  "base_commit_sha": "40a756333c18aca1b1e715770fa33b481b8635dd",
+  "prompts": {}
+}
