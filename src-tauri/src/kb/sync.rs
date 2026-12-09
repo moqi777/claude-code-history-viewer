@@ -31,6 +31,7 @@ pub const INDEXER_VERSION: &str = "6";
 const INDEXER_VERSION_KEY: &str = "indexer_version";
 /// The excluded working directories the index was last built under.
 const EXCLUDE_CWD_KEY: &str = "exclude_cwd_applied";
+pub(crate) const OWN_DIGEST_EXCLUDED_KEY: &str = "antigravity_own_digest_excluded_v1";
 
 /// Warn (in the log) about unexpectedly huge single lines.
 const HUGE_LINE_BYTES: u64 = 100 * 1024 * 1024;
@@ -338,6 +339,24 @@ fn collect(
             Err(message) => summary.errors.push(SyncError {
                 path: String::new(),
                 stage: "antigravity_meta".into(),
+                message,
+            }),
+        }
+    }
+
+    if db::get_meta(conn, OWN_DIGEST_EXCLUDED_KEY)?.as_deref() != Some("1") {
+        match db::exclude_own_antigravity_digests(conn) {
+            Ok(n) => {
+                if n > 0 {
+                    log.line(&format!(
+                        "Antigravity: {n} own digest sessions auto-excluded"
+                    ));
+                }
+                db::set_meta(conn, OWN_DIGEST_EXCLUDED_KEY, "1")?;
+            }
+            Err(message) => summary.errors.push(SyncError {
+                path: String::new(),
+                stage: "antigravity_own_digest".into(),
                 message,
             }),
         }

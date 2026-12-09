@@ -1,6 +1,6 @@
 # P11 报告：Antigravity 当整理引擎（0.9.2，步骤 2，Mac）
 
-日期：2026-12-09。基线：`40a7563`（`agent-kb`）。依据：[P11-design.md](P11-design.md)、[P11-design-review.md](P11-design-review.md)。
+日期：2026-12-09。基线：`40a7563` → `5be74df`（`agent-kb`）。依据：[P11-design.md](P11-design.md)、[P11-design-review.md](P11-design-review.md)（含第 5 节补充）。
 
 ---
 
@@ -10,7 +10,7 @@
 - **包**：`src-tauri/target/release/bundle/macos/AgentKB.app`
   - 签名：ad-hoc，`codesign --verify --deep --strict` 通过。
   - 主程序：`Contents/MacOS/AgentKB`
-  - SHA-256：`e317b6417e0a929c003c47b3ead6015db675361f069503c1da94ebda76d67ef3`（62,171,904 字节）
+  - SHA-256：`b878ef2dc7a8e1d04c53245cfe6d701fca28a0af9c6f754eff7fb32e13912547`（62,173,552 字节）
   - **未安装到 `/Applications`。**
 - **只读与隔离核查**：
   - 真实 `~/AgentKB`：仅以 SQLite `mode=ro` 在线备份与只读读取笔记文件，零写入。
@@ -30,8 +30,11 @@
    - Token 与错误解析：`parse_antigravity` 直接取 `usage.input_tokens` / `usage.output_tokens`（不重复累加 `cache_read_tokens` 和 `thinking_tokens`）；`QUOTA` 正则补充 `resource[_ ]exhausted`，`AUTH` 正则补充 `unauthenticated`；`finished_reason == "print_timeout"` 或 `AGY_ERROR.status == "DEADLINE_EXCEEDED"` 映射为 `Failure::Timeout`。
 2. **三重防回流（评审决定 2-A 与补充要求 1、2）**
    - **第一重（调用结束彻底清理）**：`spawn_and_wait` 在正常退出、失败、超时、用户取消四条路径下均回收已读出的 `stdout`，**仅从 `init` 事件提取 `conversation_id`**（拿不到 ID 时不删任何东西，只打警告）；校验 `is_safe_id` 后先运行 `agy conversations clean -y <id>`（10s 超时），再校验路径组件均非符号链接/junction 且父目录为 `brain` 后删除 `<antigravity_root>/antigravity-cli/brain/<id>`（及可选 `annotations/<id>.pbtxt`）。
-   - **第二重（收集层哨兵跳过）**：`src-tauri/src/kb/discover.rs` 仅对 `antigravity-cli` 读取 `transcript_full.jsonl` 首行（上限 1 MiB 以容纳最长 50k 字符 chunk 的 JSON 首行，遇到 `\n` 即停）；仅当首行成功解析为 `USER_INPUT` 且正文紧跟可选 `<USER_REQUEST>\n` 后以 `<!-- agentkb-digest-internal -->` 独立首行开头时跳过收集；任何读不到或解析失败均返回 `false` 按普通会话收集（宁可多收，不误跳过用户会话）。
-   - **第三重（现有兜底）**：工作目录 `digest-work` 已在排除目录中，且 `--agent agentkb-digest` 在 `conversation_summaries.db` 中写入 `agent_name = "agentkb-digest"` 被标为子会话。
+   - **第二重（收集层哨兵与旧提示词识别跳过）**：`src-tauri/src/kb/discover.rs` 仅对 `antigravity-cli` 读取 `transcript_full.jsonl` 首行（上限 1 MiB 以容纳最长 50k 字符 chunk 的 JSON 首行，遇到 `\n` 即停）；当首行成功解析为 `USER_INPUT` 且正文紧跟可选 `<USER_REQUEST>\n` 后以 `<!-- agentkb-digest-internal -->` 独立首行开头或以 `prompt.txt` 开头一句开头时跳过收集；任何读不到或解析失败均返回 `false` 按普通会话收集（宁可多收，不误跳过用户会话）。
+   - **第三重（程序自动排除 + 旧库升级回溯，评审第 5 节补充）**：
+     - 方案选择：**复用现有 `sessions.cwd_excluded = 1`**（不升 schema v8）。理由：`search.rs`、`status.rs`、`digest/plan.rs`、`semantic/corpus.rs` 均已统一以 `cwd_excluded = 0` 过滤，标记 `cwd_excluded = 1` 时同步 `purge_messages` 清理 FTS 索引，零迁移风险且与现有“排除”语义完全一致。
+     - 判定三条规则封装于 `db::is_own_antigravity_digest`（① 首条用户输入以哨兵 `<!-- agentkb-digest-internal -->` 开头；② `antigravity_meta.agent_name == "agentkb-digest"`；③ 首条用户输入以 `prompt.txt` 第一行开头，并保留消息清空后的 50 字符 `title`/`fallback_title` 兜底以防二次元数据同步误翻回 0），统一并入 `db::apply_cwd_exclusion`（覆盖 `sync_one`、`reindex_one`、`index_mirror_tail`、`antigravity_meta::apply_to_sessions` 全部写入入口）。
+     - 对已有旧库：`sync.rs` 在 `collect()` 中通过 `meta` 键 `antigravity_own_digest_excluded_v1` 触发一次性 `db::exclude_own_antigravity_digests` 回溯清理（导入老包时 `import.rs` 会清除该键以重新判定），用户无需手动添加任何排除目录。
 3. **配置、导出导入、前端与 5 种语言**
    - `config.rs` 允许 `digest.engine = "antigravity"`，新增 `digest.antigravity_effort`（默认 `"low"`，兼容旧配置缺省自动填充）；`pack.rs` / `export.rs` / `import.rs` 的 `PortableDigest` 同步保留并兼容旧导出包。
    - 前端 `src/kb/types.ts`、`src/kb/KbDigestField.tsx` 增加第三个单选按钮 `Antigravity`（切换时清空 `cli_path` 并要求先“测试”）；5 种语言（`zh-CN`、`zh-TW`、`en`、`ja`、`ko`）新增 `kb.digest.engine.antigravity` 并同步把 `kb.digest.off`、`kb.digest.sharedQuota`、`kb.digest.field.hint` 中的引擎列举更新为三个（评审决定 4-A）；重新生成 `src/i18n/types.generated.ts`。
@@ -49,7 +52,7 @@
 | 4 | `pnpm run i18n:validate` | ✅ 通过 | 5 种语言各 1990 个键全部同步、无重复 |
 | 5 | `cargo fmt --all -- --check` | ✅ 通过 | 0 格式差异 |
 | 6 | `cargo clippy --all-targets --all-features -- -D warnings` | ✅ 通过 | 0 警告 0 错误 |
-| 7 | `cargo test -- --test-threads=1` | ✅ 通过 | 共 **1618 通过 / 16 忽略 / 0 失败**（lib 1600 通过 10 忽略；集成测试 6+5+4+3=18 通过 6 忽略） |
+| 7 | `cargo test -- --test-threads=1` | ✅ 通过 | 共 **1619 通过 / 16 忽略 / 0 失败**（lib 1601 通过 10 忽略；集成测试 6+5+4+3=18 通过 6 忽略） |
 
 注：开发期 `antigravity_runs_with_every_isolation_flag_and_work_dir_files` 单测及时捕获了 `antigravity_agent_markdown` 中 Rust 续行符 `\` 吞掉 `  - finish` 前导空格的问题，已改用 `concat!` 修复并复测全过。
 
@@ -80,6 +83,11 @@
   - 结果：`scanned_files = 1`，`new_sessions = 1`，`errors = []`；
   - 带哨兵的 `11111111-…`：**完全跳过**（既未入库 `kb.db`，也未备份进 `raw/antigravity/`）；
   - 普通会话 `22222222-…`：**正常收集入库**，未误杀。
+- **第三重（真实库副本升级自动排除，评审第 5 节验收）**：用 `sqlite3 mode=ro .backup` + `cp -cR` 克隆真实 `~/AgentKB` 到仓库外临时副本 `/tmp/p11-sec5.vptxfe90`（不添加 `/tmp/p11-agy-test.kQZqH3` 排除目录，Claude/Codex/Antigravity 来源均指向真实只读目录），运行最终打包版 `AgentKB --kb-sync`：
+  - 结果：`rc = 0`，`status: "ok"`，`errors = []`，耗时 **193 ms**；
+  - 精确自动排除 **14 个**设计阶段漏进来的会话：`827d7f11-1ae7-4b28-bf77-9f48b4352dfc`（规则 3，`prompt.txt` 开头一句）及全部 13 个 `agentkb-digest` 子会话（规则 2：`052c97df`、`0b0aa2df`、`1fd56dee`、`323c8f34`、`444df2c5`、`54467667`、`58014f2d`、`61c8a782`、`a2e03bd0`、`c44bc120`、`dca4961f`、`e66025a4`、`f00ae269`），`cwd_excluded` 全部变为 `1`，消息条数全部清零；
+  - 整理候选核查：14 个会话无一进入 `WHERE is_subagent=0 AND cwd_excluded=0` 候选集；
+  - 搜索核查（`--kb-search`）：搜索 `"durable knowledge notes"`、`"Diagnostic test"`、`"827d7f11"` 时，14 个会话零泄露（`leaked_from_14 = []`）；搜索用户真实会话 `"企业连续订阅 详设评审"` 正常命中 43 个会话，用户自己的会话 0 个受影响。副本已删除。
 
 ---
 

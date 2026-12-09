@@ -508,12 +508,13 @@ pub fn apply_to_sessions(
         title_source: Option<String>,
         fallback: Option<String>,
         is_subagent: bool,
+        cwd_excluded: bool,
     }
     let rows: Vec<Row> = {
         let mut stmt = conn
             .prepare(
                 "SELECT s.id, s.file_id, s.session_id, s.cwd, s.project_name, s.title, \
-                 s.title_source, s.fallback_title, s.is_subagent \
+                 s.title_source, s.fallback_title, s.is_subagent, s.cwd_excluded \
                  FROM sessions s JOIN antigravity_meta m ON m.session_id = s.session_id \
                  WHERE s.source='antigravity'",
             )
@@ -530,6 +531,7 @@ pub fn apply_to_sessions(
                     title_source: r.get(6)?,
                     fallback: r.get(7)?,
                     is_subagent: r.get::<_, i64>(8)? != 0,
+                    cwd_excluded: r.get::<_, i64>(9)? != 0,
                 })
             })
             .and_then(Iterator::collect)
@@ -561,11 +563,15 @@ pub fn apply_to_sessions(
             ..SessionRecord::default()
         };
         apply(&mut record, &native);
+        let own_digest =
+            native.agent_name.as_deref() == Some(super::digest::engine::ANTIGRAVITY_AGENT_NAME);
+        let needs_exclude = own_digest && !row.cwd_excluded;
         if record.cwd == row.cwd
             && record.project_name == row.project_name
             && record.title == row.title
             && record.title_source == row.title_source
             && record.is_subagent == row.is_subagent
+            && !needs_exclude
         {
             continue;
         }

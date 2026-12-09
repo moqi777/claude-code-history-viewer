@@ -842,15 +842,16 @@ pub fn purge_messages(tx: &Transaction<'_>, file_id: i64) -> Result<(), String> 
     Ok(())
 }
 
-/// Whether the session's working directory is excluded; its messages leave
-/// the search index when it is.
+/// Whether the session's working directory is excluded (or it is one of
+/// `AgentKB`'s own Antigravity digest sessions); its messages leave the search
+/// index when it is.
 pub fn apply_cwd_exclusion(
     tx: &Transaction<'_>,
     file_id: i64,
     cwd: Option<&str>,
     prefixes: &[String],
 ) -> Result<(), String> {
-    let excluded = is_cwd_excluded(cwd, prefixes);
+    let excluded = is_cwd_excluded(cwd, prefixes) || is_own_antigravity_digest(tx, file_id)?;
     tx.execute(
         "UPDATE sessions SET cwd_excluded=?2 WHERE file_id=?1",
         params![file_id, i64::from(excluded)],
@@ -860,6 +861,111 @@ pub fn apply_cwd_exclusion(
         purge_messages(tx, file_id)?;
     }
     Ok(())
+}
+
+/// Whether the Antigravity session belongs to `AgentKB`'s own headless digest:
+/// 1. Its first user message starts with `<!-- agentkb-digest-internal -->`.
+/// 2. Its `antigravity_meta.agent_name` is `agentkb-digest`.
+/// 3. Its first user message starts with the opening line of `prompt.txt`.
+pub fn is_own_antigravity_digest(conn: &Connection, file_id: i64) -> Result<bool, String> {
+    use super::digest::engine::{
+        digest_prompt_lead, is_digest_user_text, ANTIGRAVITY_AGENT_NAME, ANTIGRAVITY_SENTINEL,
+    };
+
+    let row: Option<(String, String, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT source, session_id, title, fallback_title FROM sessions WHERE file_id=?1",
+            [file_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(|e| err("read session for own-digest check", e))?;
+    let Some((source, session_id, title, fallback_title)) = row else {
+        return Ok(false);
+    };
+    if source != Source::Antigravity.as_str() {
+        return Ok(false);
+    }
+
+    let agent_name: Option<String> = conn
+        .query_row(
+            "SELECT agent_name FROM antigravity_meta WHERE session_id=?1",
+            [&session_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| err("read antigravity_meta agent_name", e))?
+        .flatten();
+    if agent_name.as_deref() == Some(ANTIGRAVITY_AGENT_NAME) {
+        return Ok(true);
+    }
+
+    let first_user: Option<String> = conn
+        .query_row(
+            "SELECT text FROM messages WHERE file_id=?1 AND kind='user' ORDER BY seq LIMIT 1",
+            [file_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| err("read first user message", e))?;
+    if let Some(text) = first_user {
+        if is_digest_user_text(&text) {
+            return Ok(true);
+        }
+    } else {
+        // When messages were already purged by an earlier exclusion pass, keep
+        // recognizing the session from its stored first-message title so a
+        // later metadata refresh cannot accidentally un-exclude it.
+        let lead = digest_prompt_lead();
+        let lead_prefix: String = lead.chars().take(50).collect();
+        for candidate in [fallback_title.as_deref(), title.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if is_digest_user_text(candidate)
+                || candidate.starts_with(ANTIGRAVITY_SENTINEL)
+                || (!lead_prefix.is_empty() && candidate.starts_with(&lead_prefix))
+            {
+                return Ok(true);
+            }
+        }
+    }
+
+    Ok(false)
+}
+
+/// Retroactively mark already-collected `AgentKB` Antigravity digest sessions
+/// as excluded (`cwd_excluded = 1`) and drop their messages from the search
+/// index. Safe and idempotent to run on existing databases upon upgrade.
+pub fn exclude_own_antigravity_digests(conn: &Connection) -> Result<u64, String> {
+    let file_ids: Vec<i64> = {
+        let mut stmt = conn
+            .prepare("SELECT file_id FROM sessions WHERE source='antigravity' AND cwd_excluded=0")
+            .map_err(|e| err("list antigravity sessions", e))?;
+        let rows = stmt
+            .query_map([], |r| r.get(0))
+            .and_then(Iterator::collect)
+            .map_err(|e| err("list antigravity sessions", e))?;
+        rows
+    };
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| err("begin own-digest exclusion", e))?;
+    let mut excluded = 0u64;
+    for file_id in file_ids {
+        if is_own_antigravity_digest(&tx, file_id)? {
+            tx.execute(
+                "UPDATE sessions SET cwd_excluded=1 WHERE file_id=?1",
+                [file_id],
+            )
+            .map_err(|e| err("mark own digest excluded", e))?;
+            purge_messages(&tx, file_id)?;
+            excluded += 1;
+        }
+    }
+    tx.commit()
+        .map_err(|e| err("commit own-digest exclusion", e))?;
+    Ok(excluded)
 }
 
 /// `cwd` is `prefix` or below it (compared by whole path components).
@@ -1226,5 +1332,134 @@ mod tests {
         assert!(open_readonly(&dir.path().join("nope.db"))
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn own_antigravity_digest_sessions_are_auto_excluded_by_all_three_rules() {
+        use crate::kb::digest::engine::{
+            digest_prompt_lead, ANTIGRAVITY_AGENT_NAME, ANTIGRAVITY_SENTINEL,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open(&dir.path().join("kb.db")).unwrap();
+
+        let insert = |id: i64, source: &str, sid: &str, agent: Option<&str>, first_user: &str| {
+            conn.execute(
+                "INSERT INTO files (id, source, source_path, mirror_rel, src_size, src_mtime_ns, \
+                 head_hash, head_len, mirror_offset, source_status, first_seen_at, last_synced_at) \
+                 VALUES (?1,?2,?3,?4,0,0,x'00',0,0,'present','2026-12-09T00:00:00Z','2026-12-09T00:00:00Z')",
+                params![id, source, format!("/src/{sid}.jsonl"), format!("{source}/{sid}.jsonl")],
+            )
+            .unwrap();
+            let title: String = first_user.chars().take(50).collect();
+            conn.execute(
+                "INSERT INTO sessions (file_id, source, session_id, cwd, title, fallback_title, \
+                 started_at, last_activity_at, is_subagent, cwd_excluded) \
+                 VALUES (?1,?2,?3,'/tmp/work',?4,?4,'2026-12-09T00:00:00Z','2026-12-09T00:00:00Z',0,0)",
+                params![id, source, sid, title],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO messages (file_id, seq, kind, ts, byte_off, msg_key, text) \
+                 VALUES (?1, 1, 'user', '2026-12-09T00:00:00Z', 0, 'k1', ?2)",
+                params![id, first_user],
+            )
+            .unwrap();
+            if let Some(a) = agent {
+                conn.execute(
+                    "INSERT INTO antigravity_meta (session_id, agent_name, seen_at) \
+                     VALUES (?1, ?2, '2026-12-09T00:00:00Z')",
+                    params![sid, a],
+                )
+                .unwrap();
+            }
+        };
+
+        // 1. Sentinel prefix -> excluded
+        insert(
+            1,
+            "antigravity",
+            "rule-sentinel",
+            None,
+            &format!("{ANTIGRAVITY_SENTINEL}\n<session>x</session>"),
+        );
+        // 2. agent_name = agentkb-digest -> excluded
+        insert(
+            2,
+            "antigravity",
+            "rule-agent-name",
+            Some(ANTIGRAVITY_AGENT_NAME),
+            "Diagnostic test",
+        );
+        // 3. Legacy prompt.txt opening line -> excluded
+        insert(
+            3,
+            "antigravity",
+            "rule-prompt-lead",
+            None,
+            &format!("{}\n\n<messages>", digest_prompt_lead()),
+        );
+        // 4. Normal user session -> kept
+        insert(
+            4,
+            "antigravity",
+            "normal-user",
+            None,
+            "How does HikariPool leak detection work?",
+        );
+        // 5. Other subagent (research) -> kept
+        insert(
+            5,
+            "antigravity",
+            "normal-research",
+            Some("research"),
+            "Analyze the codebase",
+        );
+        // 6. User session mentioning sentinel mid-text -> kept
+        insert(
+            6,
+            "antigravity",
+            "mentions-sentinel",
+            None,
+            &format!("Please explain {ANTIGRAVITY_SENTINEL} in discover.rs"),
+        );
+
+        let count = exclude_own_antigravity_digests(&conn).unwrap();
+        assert_eq!(count, 3);
+
+        let check = |fid: i64| -> (i64, i64) {
+            let excl: i64 = conn
+                .query_row(
+                    "SELECT cwd_excluded FROM sessions WHERE file_id=?1",
+                    [fid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let msgs: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM messages WHERE file_id=?1",
+                    [fid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            (excl, msgs)
+        };
+        assert_eq!(check(1), (1, 0));
+        assert_eq!(check(2), (1, 0));
+        assert_eq!(check(3), (1, 0));
+        assert_eq!(check(4), (0, 1));
+        assert_eq!(check(5), (0, 1));
+        assert_eq!(check(6), (0, 1));
+
+        // Re-applying cwd exclusion with empty prefixes after messages were
+        // purged must keep all 3 excluded (never flip them back to 0).
+        let tx = conn.unchecked_transaction().unwrap();
+        for fid in 1..=3 {
+            apply_cwd_exclusion(&tx, fid, Some("/tmp/work"), &[]).unwrap();
+        }
+        tx.commit().unwrap();
+        assert_eq!(check(1), (1, 0));
+        assert_eq!(check(2), (1, 0));
+        assert_eq!(check(3), (1, 0));
     }
 }

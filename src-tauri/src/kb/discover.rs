@@ -17,7 +17,7 @@ use serde::Serialize;
 use walkdir::WalkDir;
 
 use super::config::{SourceRoots, ANTIGRAVITY_STORES};
-use super::digest::engine::ANTIGRAVITY_SENTINEL;
+use super::digest::engine::is_digest_user_text;
 use super::Source;
 use crate::providers::antigravity_steps::{
     parse_step, StepKind, BRAIN_DIR, TRANSCRIPT_DIR, TRANSCRIPT_FILE,
@@ -304,14 +304,7 @@ fn is_antigravity_digest_transcript(path: &Path) -> bool {
     let Some(content) = step.content.as_deref() else {
         return false;
     };
-    let body = content
-        .strip_prefix("<USER_REQUEST>\n")
-        .or_else(|| content.strip_prefix("<USER_REQUEST>\r\n"))
-        .unwrap_or(content);
-    let Some(rest) = body.strip_prefix(ANTIGRAVITY_SENTINEL) else {
-        return false;
-    };
-    rest.is_empty() || rest.starts_with('\n') || rest.starts_with("\r\n")
+    is_digest_user_text(content)
 }
 
 fn push_file(out: &mut Discovery, source: Source, path: &Path, mirror_rel: &str, compressed: bool) {
@@ -565,6 +558,8 @@ mod tests {
     fn antigravity_digest_sentinel_is_skipped_without_touching_normal_sessions() {
         let dir = tempfile::tempdir().unwrap();
         let gemini = dir.path().join(".gemini");
+        let sentinel = super::super::digest::engine::ANTIGRAVITY_SENTINEL;
+        let prompt_lead = super::super::digest::engine::digest_prompt_lead();
         let write_tx = |store: &str, id: &str, body: &str| {
             let path = gemini
                 .join(store)
@@ -586,7 +581,22 @@ mod tests {
                     "source": "USER_EXPLICIT",
                     "type": "USER_INPUT",
                     "status": "DONE",
-                    "content": format!("<USER_REQUEST>\n{ANTIGRAVITY_SENTINEL}\n<session>foo</session>\n</USER_REQUEST>")
+                    "content": format!("<USER_REQUEST>\n{sentinel}\n<session>foo</session>\n</USER_REQUEST>")
+                })
+            ),
+        );
+        // 1b. Legacy digest transcript starting with prompt.txt lead -> skipped.
+        write_tx(
+            "antigravity-cli",
+            "digest-prompt-lead",
+            &format!(
+                "{}\n",
+                serde_json::json!({
+                    "step_index": 0,
+                    "source": "USER_EXPLICIT",
+                    "type": "USER_INPUT",
+                    "status": "DONE",
+                    "content": format!("<USER_REQUEST>\n{prompt_lead}\n\n<session>bar</session>\n</USER_REQUEST>")
                 })
             ),
         );
@@ -602,7 +612,7 @@ mod tests {
                     "source": "USER_EXPLICIT",
                     "type": "USER_INPUT",
                     "status": "DONE",
-                    "content": format!("<USER_REQUEST>\n{ANTIGRAVITY_SENTINEL}\n{big_body}\n</USER_REQUEST>")
+                    "content": format!("<USER_REQUEST>\n{sentinel}\n{big_body}\n</USER_REQUEST>")
                 })
             ),
         );
@@ -617,7 +627,7 @@ mod tests {
                     "source": "USER_EXPLICIT",
                     "type": "USER_INPUT",
                     "status": "DONE",
-                    "content": format!("<USER_REQUEST>\nExplain how {ANTIGRAVITY_SENTINEL} works\n</USER_REQUEST>")
+                    "content": format!("<USER_REQUEST>\nExplain how {sentinel} works\n</USER_REQUEST>")
                 })
             ),
         );
@@ -639,7 +649,7 @@ mod tests {
                     "source": "USER_EXPLICIT",
                     "type": "USER_INPUT",
                     "status": "DONE",
-                    "content": format!("<USER_REQUEST>\n{ANTIGRAVITY_SENTINEL}\n</USER_REQUEST>")
+                    "content": format!("<USER_REQUEST>\n{sentinel}\n</USER_REQUEST>")
                 })
             ),
         );
@@ -656,7 +666,7 @@ mod tests {
                     "source": "USER_EXPLICIT",
                     "type": "USER_INPUT",
                     "status": "DONE",
-                    "content": format!("<USER_REQUEST>\n{ANTIGRAVITY_SENTINEL}\n</USER_REQUEST>")
+                    "content": format!("<USER_REQUEST>\n{sentinel}\n</USER_REQUEST>")
                 })
             ),
         );

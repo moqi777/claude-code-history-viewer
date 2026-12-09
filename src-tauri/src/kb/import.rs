@@ -385,6 +385,7 @@ fn prepare_db(staging: &Path, manifest: &Manifest, local: &LocalPaths) -> TResul
     }
 
     db::delete_meta(&conn, "digest_first_round_seen")?;
+    db::delete_meta(&conn, super::sync::OWN_DIGEST_EXCLUDED_KEY)?;
 
     // The note files are the source of truth. Rows that already agree with
     // them stay as they are (equal scores sort by row order, which a rebuild

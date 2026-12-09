@@ -23,11 +23,35 @@ pub const SYSTEM_PROMPT: &str = include_str!("prompt.txt");
 const SCHEMA_CLAUDE: &str = include_str!("schema.json");
 const SCHEMA_CODEX: &str = include_str!("schema-codex.json");
 
-/// Marker prepended to Antigravity digest stdin so `discover.rs` can recognize
-/// and skip headless digest transcripts if collection races with a digest run.
+/// Marker prepended to Antigravity digest stdin so `discover.rs` and `db.rs`
+/// can recognize and skip headless digest transcripts if collection races with
+/// a digest run.
 pub const ANTIGRAVITY_SENTINEL: &str = "<!-- agentkb-digest-internal -->";
-const ANTIGRAVITY_AGENT_NAME: &str = "agentkb-digest";
+/// Agent name used for headless Antigravity digest calls (`--agent`).
+pub const ANTIGRAVITY_AGENT_NAME: &str = "agentkb-digest";
 const ANTIGRAVITY_CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// First line of `prompt.txt`: matches legacy digest invocations that ran
+/// before [`ANTIGRAVITY_SENTINEL`] existed.
+pub fn digest_prompt_lead() -> &'static str {
+    SYSTEM_PROMPT.lines().next().unwrap_or("")
+}
+
+/// True when the first user message text of an Antigravity conversation starts
+/// with our internal digest sentinel or with the opening line of `prompt.txt`.
+pub fn is_digest_user_text(text: &str) -> bool {
+    let body = text
+        .strip_prefix("<USER_REQUEST>\n")
+        .or_else(|| text.strip_prefix("<USER_REQUEST>\r\n"))
+        .unwrap_or(text);
+    if let Some(rest) = body.strip_prefix(ANTIGRAVITY_SENTINEL) {
+        if rest.is_empty() || rest.starts_with('\n') || rest.starts_with("\r\n") {
+            return true;
+        }
+    }
+    let lead = digest_prompt_lead();
+    !lead.is_empty() && body.starts_with(lead)
+}
 const ANTIGRAVITY_DENY_MATCHER: &str = "call_mcp_tool|list_resources|read_resource|manage_task|run_command|write_file|edit_file|read_file|search_web|read_url_content|invoke_subagent|define_subagent|send_message|manage_subagents|schedule|run_workflow|browser_.*|mcp_.*|generate_image|ask_question|delete_knowledge|notebook_.*|sed_file|find_by_name|grep_search|list_dir|view_file|write_to_file|replace_file_content|multi_replace_file_content|open_browser_url|read_browser_page|click_browser_pixel|execute_browser_javascript|capture_browser_.*|list_browser_pages|send_command_input|command_status|search_marketplace|list_plugin_accounts";
 
 /// One call is given this long before its whole process group is killed.
