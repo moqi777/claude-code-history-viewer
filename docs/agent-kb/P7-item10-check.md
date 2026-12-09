@@ -39,3 +39,35 @@ System 日志保留到至少 7 月，30 天内没有匹配的 EventLog 6005/6006
 `logon.xml` 的触发器截止于 10 月 25 日 23:25:47，配置为过期 1 小时后删除。按 `state.json` 中的两个任务名查询，任务计划程序均返回找不到任务。跨日结果自身也记录 `task_deleted=true`。
 
 本次只读取既有记录，未重启、启动 AgentKB、运行任务、修改任务或配置、安装或卸载程序，也未写入 `kb.db`。
+
+---
+
+## 复核补充（2026-12-09，AgentKB 0.8.0）
+
+**结论：通过。** 2026-12-09 14:41–14:48 本机完成一次关机再开机与全新用户登录（Windows 默认快速启动 / 混合关机，控制台会话由旧会话 2 切至新会话 3）。在用户未手动打开 AgentKB GUI 的情况下，任务计划程序于桌面 Shell 启动后 78 ms 由登录触发器（Event 119）自动拉起 `\io.github.moqi777.agentkb.sync` 并完成首次收集（`trigger=schedule`、`ok=1`），随后从 14:50 起每 5 分钟时间触发（Event 107）自动恢复并持续成功。
+
+检查对象为安装在 `D:\AgentKB` 的 AgentKB 0.8.0，检查时间为 **2026-12-09 16:19–16:21**，下文时间统一为北京时间（UTC+08:00）。
+
+### 关机、开机登录与收集时间对照
+
+| 时间 | 来源 | 观察结果 |
+| --- | --- | --- |
+| 12-09 14:40:02.147 → 14:40:02.601 | TaskScheduler/Operational（记录 386583–386588）；`kb.db` `sync_runs.id=15001` | 关机前最后一次时间触发（107），动作结果（201）返回 `0`，`trigger=schedule`、`ok=1`。 |
+| 12-09 14:41:58.245 | System / Winlogon 7002（记录 142796） | 用户注销，结束此前 10 月 12 日登录的旧控制台会话。 |
+| 12-09 14:41:59.031 / 14:42:02.126 | System / Kernel-Power 187（记录 142798，`winlogon.exe`，`SystemAction=3`）与 42（记录 142802，`TargetState=6`、`EffectiveState=5`） | 系统执行 Windows 快速启动（混合关机，先注销全部用户会话再将内核状态休眠关机）。 |
+| 12-09 14:46:15.504 | TaskScheduler/Operational 332（记录 386622） | 开机后用户尚未登录，任务计划程序记录因用户 `HZ\moqing` 未登录而未启动 `\io.github.moqi777.agentkb.sync`。 |
+| 12-09 14:46:17.744 | System / Kernel-Boot 25、27（记录 142813–142814，`BootType=0x1`） | 快速启动引导开机（Hybrid Boot）。因快速启动特性，`Win32_OperatingSystem.LastBootUpTime` 仍显示 `2026-10-11 23:24:54.003`，未写 Kernel-General 12 / EventLog 6005。 |
+| 12-09 14:47:35.556 | System / Winlogon 7001（记录 142843） | 开机后首次用户登录。 |
+| 12-09 14:48:04.127 / 14:48:04.187 | LocalSessionManager 21、22（记录 464、465）；`quser` | 全新控制台会话 3 登录成功并收到 Shell 启动通知，与 `quser` 显示的 `ID=3`、`LOGON TIME 2026/12/9 14:48` 一致。 |
+| 12-09 14:48:04.265 → 14:48:12.798 | TaskScheduler/Operational 119、129、100、200、201、102（记录 386655、386664–386666、386707–386708） | **登录后首次自动触发**：Shell 启动 78 ms 后由用户登录触发器（119）启动 `\io.github.moqi777.agentkb.sync`（实例 `{ee09bc7e-d13e-4ac1-817a-e4649beaef52}`，PID 20068，`D:\AgentKB\AgentKB.exe`），返回代码 `0`。 |
+| 12-09 14:48:05.427 → 14:48:12.596 | `D:\AgentKB\logs\sync-2026-12-09.log`；`kb.db` `sync_runs.id=15002`（`06:48:05.461Z → 06:48:12.626Z`） | 与登录触发器实例一一对应：`trigger='schedule'`、`ok=1`、`status="ok"`、`errors=[]`；随后 `embed-2026-12-09.log` 于 14:48:19.121 记为完成。 |
+| 12-09 14:50:02.154 → 14:50:04.933 | TaskScheduler/Operational 107、201（记录 386754–386759）；`kb.db` `sync_runs.id=15003` | 登录后首次时间触发（107）按计划接续，返回 `0`，`trigger='schedule'`、`ok=1`。 |
+| 12-09 14:55:02 → 16:20:02 | TaskScheduler/Operational、`sync-2026-12-09.log`、`kb.db` `sync_runs.id=15004..15021` | 每 5 分钟定时收集持续自动运行且全部 `ok=1`；`Get-ScheduledTaskInfo` 报告任务状态 `Ready`、`LastTaskResult=0`、`NumberOfMissedRuns=0`。 |
+
+### 未先手动打开 GUI 的核对
+
+- 登录触发（14:48:04.265）发生在桌面 Shell 启动（14:48:04.187）后 78 ms，由任务计划程序事件 119 直接拉起后台同步入口，早于任何用户手动打开 GUI 的可能。
+- 检查时系统进程列表中不存在运行中的 `AgentKB.exe`。
+- 只读查询 `D:\AgentKB\kb.db`（`mode=ro` + `PRAGMA query_only=ON`），留存的全部 500 条 `sync_runs`（`id=14522..15021`，2026-12-07 22:55 至 2026-12-09 16:20）以及 `sync-2026-12-09.log` 当日全量记录均为 `trigger='schedule'`，无任何手动/GUI 触发记录。
+
+本次复核只读取既有系统日志、任务历史、日志文件和只读模式数据库，未重启、未启动 AgentKB、未修改任务计划或配置、未写入 `kb.db`。
