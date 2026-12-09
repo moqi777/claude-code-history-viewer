@@ -36,3 +36,13 @@
 - leader 核查：哈希、签名一致，工作区干净；5 种语言标题副文字都加了 Antigravity；三个 skill 模板 template 7，都有 `--outline`，Antigravity 版写明 `BypassSandbox`；真实库上 `--outline` 打开 159 条消息的会话 0.01 秒、输出 7.7 KB，超出时给出 `--from` 和 `--tail` 的继续办法
 - [x] 2026-12-01 安装 0.9.1：签名通过、和包逐字节相同；收集一次 ok、0 错误；搜索正常。已删旧 App 和 `src-tauri/target`
 - [ ] 用户在设置页更新三个 skill
+
+## 5. Windows 步骤 5（`8392610`、`2a4da57`，报告 `P10-windows.md`，由 Windows 上的 Antigravity 执行）
+
+- 6 项实测全部通过：两个记录目录、skill 装 `config\skills`（CLI 和桌面版都能看到）、`agy.exe` 续聊、summaries 库被占用时跳过或退回、`file:///c%3A` 转换、旧 Claude/Codex 搜索 16/16 一致
+- 代码修复：Windows PowerShell 5.1 不认 `&&`，Antigravity 续聊改成 `cd '<目录>'; agy -r <ID>`（PowerShell 引号转义），实测续聊成功；另修 2 处 clippy、1 处 Windows 测试
+- 安装包 `D:\AgentKB-build\p91\AgentKB_0.9.1_x64-setup.exe`，SHA-256 `0D8DFA62…FDB1C`，未运行
+- leader 看过改动；`agent-kb` 快进到 `2a4da57`，Mac 上 7 项重跑全过
+- 留意：Claude 在 Windows 上的续聊命令仍是 `cd '…' && claude --resume`，PowerShell 7 能跑、5.1 不能；P7 已验收，暂不改，记一笔
+- 每日整理：Windows 上引擎是 Codex，Codex 暂不可用，12-01 有 1 个会话 3 次失败；之后每天按时跑但无待整理。装 0.9.1 后 Antigravity 新会话会进待整理，仍会因 Codex 不可用失败
+- [ ] 用户批准后在 Windows 安装 0.9.1
