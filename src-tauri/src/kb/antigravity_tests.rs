@@ -286,10 +286,11 @@ fn both_stores_are_collected_with_antigravitys_own_titles_folders_and_sub_agents
             .unwrap_or_else(|| panic!("{id} not found: {found}"))
             .clone()
     };
-    assert_eq!(
-        by_id(CLI_ID)["resume"]["command"],
-        format!("cd '/Users/me/proj' && agy -r {CLI_ID}")
-    );
+    #[cfg(windows)]
+    let expected_resume = format!("cd '/Users/me/proj'; agy -r {CLI_ID}");
+    #[cfg(not(windows))]
+    let expected_resume = format!("cd '/Users/me/proj' && agy -r {CLI_ID}");
+    assert_eq!(by_id(CLI_ID)["resume"]["command"], expected_resume);
     assert_eq!(by_id(APP_ID)["resume"]["available"], false);
     assert!(by_id(APP_ID)["resume"]["note"]
         .as_str()

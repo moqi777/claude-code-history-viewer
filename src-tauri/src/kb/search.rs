@@ -588,6 +588,11 @@ fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
+#[cfg(windows)]
+fn powershell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
 /// The command that reopens the session in its own tool.
 pub fn resume_for(info: &SessionInfo, exe: &str) -> Resume {
     if info.source_status == "elsewhere" {
@@ -668,11 +673,17 @@ fn resume_antigravity(info: &SessionInfo, id: &str, note: Option<String>) -> Res
         "This is a sub-agent conversation (research); continuing it may not work.".to_string()
     });
     match info.cwd.as_deref().filter(|c| !c.is_empty()) {
-        Some(cwd) => Resume {
-            available: true,
-            command: Some(format!("cd {} && agy -r {id}", shell_quote(cwd))),
-            note: sub.or(note),
-        },
+        Some(cwd) => {
+            #[cfg(windows)]
+            let command = format!("cd {}; agy -r {id}", powershell_quote(cwd));
+            #[cfg(not(windows))]
+            let command = format!("cd {} && agy -r {id}", shell_quote(cwd));
+            Resume {
+                available: true,
+                command: Some(command),
+                note: sub.or(note),
+            }
+        }
         None => Resume {
             available: true,
             command: Some(format!("agy -r {id}")),
@@ -2690,10 +2701,26 @@ mod tests {
         };
         let r = resume_for(&info, "AgentKB");
         assert!(r.available && r.note.is_none());
+        #[cfg(windows)]
+        assert_eq!(
+            r.command.as_deref(),
+            Some("cd '/Users/me/my proj'; agy -r 7c44d2f5")
+        );
+        #[cfg(not(windows))]
         assert_eq!(
             r.command.as_deref(),
             Some("cd '/Users/me/my proj' && agy -r 7c44d2f5")
         );
+
+        #[cfg(windows)]
+        {
+            info.cwd = Some(r"C:\Users\o'brien\my proj".into());
+            let r = resume_for(&info, "AgentKB");
+            assert_eq!(
+                r.command.as_deref(),
+                Some(r"cd 'C:\Users\o''brien\my proj'; agy -r 7c44d2f5")
+            );
+        }
 
         info.cwd = None;
         let r = resume_for(&info, "AgentKB");
@@ -2703,6 +2730,9 @@ mod tests {
         info.cwd = Some("/p".into());
         info.is_subagent = true;
         let r = resume_for(&info, "AgentKB");
+        #[cfg(windows)]
+        assert_eq!(r.command.as_deref(), Some("cd '/p'; agy -r 7c44d2f5"));
+        #[cfg(not(windows))]
         assert_eq!(r.command.as_deref(), Some("cd '/p' && agy -r 7c44d2f5"));
         assert!(r.note.unwrap().contains("sub-agent"));
 

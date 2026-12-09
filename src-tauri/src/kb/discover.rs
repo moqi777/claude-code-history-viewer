@@ -469,6 +469,7 @@ mod tests {
             &SourceRoots {
                 claude: Some(root),
                 codex: None,
+                antigravity: None,
             },
             &[],
         );

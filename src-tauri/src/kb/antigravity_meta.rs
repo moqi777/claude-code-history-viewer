@@ -731,7 +731,7 @@ pub(crate) mod tests {
         fs::create_dir_all(gemini.join("antigravity")).unwrap();
 
         let loaded = load(&gemini, &data, &|_| None);
-        assert!(loaded.skipped.is_empty());
+        assert_eq!(loaded.skipped, Vec::<String>::new());
         assert_eq!(loaded.seen.len(), 1);
         let a = &loaded.by_id["a-1"];
         assert_eq!(a.title.as_deref(), Some("Fix login"));
@@ -749,7 +749,7 @@ pub(crate) mod tests {
         let again = load(&gemini, &data, &|store| {
             (store == "antigravity-cli").then(|| sig.clone())
         });
-        assert!(again.seen.is_empty());
+        assert_eq!(again.seen, Vec::<(String, String)>::new());
         assert!(!again.by_id.contains_key("r-2"));
         assert_eq!(again.by_id["a-1"].title.as_deref(), Some("Fix login"));
         drop(live);
