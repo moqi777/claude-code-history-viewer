@@ -1,0 +1,36 @@
+src-tauri/src/kb/redact.rs
+  s_469e4f033b0479::t_8d093df5184cf1 155-156,161-163,167-170,216-219,262,264-265,267,325-326,328
+  s_469e4f033b0479::t_b737606e668bbb 137-146,150-154,164-166,171-215,220-261,263,266,268-297,300-303
+src-tauri/src/kb/shrink_tests.rs
+  s_469e4f033b0479::t_8d093df5184cf1 705
+src-tauri/src/kb/skill.rs
+  s_469e4f033b0479::t_b46b10cf90b38d 26-27,168-169,525-528
+src-tauri/src/kb/search.rs
+  s_469e4f033b0479::t_b46b10cf90b38d 2008-2013,2016,2018,2036-2038,2043-2046,2052-2055,2063-2067
+src-tauri/src/kb/cli.rs
+  s_469e4f033b0479::t_b46b10cf90b38d 17-18
+docs/agent-kb/P12-report.md
+  s_469e4f033b0479::t_a8461995b6f471 1-81
+src/kb/fixtures.ts
+  s_469e4f033b0479::t_b46b10cf90b38d 23
+src/kb/branding.ts
+  s_469e4f033b0479::t_b46b10cf90b38d 5
+src-tauri/src/kb/mod.rs
+  s_469e4f033b0479::t_b46b10cf90b38d 50
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.11",
+  "base_commit_sha": "7e48fe2b50b7973eb39111c116d38930942732d5",
+  "prompts": {},
+  "sessions": {
+    "s_469e4f033b0479": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29d14-8fde-7c60-a06d-d82348da344d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "moqing <moqing@tsign.cn>"
+    }
+  }
+}
