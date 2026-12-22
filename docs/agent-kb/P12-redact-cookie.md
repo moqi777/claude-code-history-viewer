@@ -34,3 +34,13 @@
 ## 4. 交付
 
 版本 0.9.3。7 项检查全过；Mac 打包；写 `P12-report.md`；推送 `origin/agent-kb` 后**停下**。不装 `/Applications`；真实 `~/AgentKB` 只读；删除命令带变量时用 `"${VAR:?}"` 并先核对路径在临时目录下；不动 `agent-kb-win`；只推 origin。
+
+## 5. Windows（0.9.3）
+
+照 `P11-windows.md` 的做法：
+1. `agent-kb-win` 快进合并 `origin/agent-kb`；7 项全过
+2. Windows 写法实测：PowerShell `Invoke-WebRequest -Headers @{Cookie="…"}`、`curl.exe -b "…"`、`cmd` 里 `curl -H "Cookie: …"` 都被整段遮掉；`git checkout -b`、`tar -b` 不受影响（用合成文本测，单元测试或隔离库）
+3. 隔离库副本（来源指向真实目录只读）升级收集：统计 cookie 明文条数，升级前后（只写条数，不打印值），升级后必须是 0；常用搜索结果不变
+4. 打 NSIS 包（标 0.9.3），给 SHA-256
+5. 用户批准后安装（照 P11：核哈希 → 无进程、锁可得 → 导出任务 XML → 覆盖安装 → `--kb-sync` 一次 → 搜索 → 任务 XML 对比一致），然后在真实库上再数一次明文条数，必须是 0
+6. 记录写进 `docs/agent-kb/P12-windows.md`，推送 `origin agent-kb-win`，停下
