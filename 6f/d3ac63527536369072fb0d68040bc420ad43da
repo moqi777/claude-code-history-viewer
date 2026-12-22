@@ -1,0 +1,11 @@
+docs/agent-kb/P12-redact-cookie.md
+  ai_agent 1-36
+docs/agent-kb/PLAN.md
+  ai_agent 69-70
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.11",
+  "base_commit_sha": "6fd3ac63527536369072fb0d68040bc420ad43da",
+  "prompts": {}
+}
