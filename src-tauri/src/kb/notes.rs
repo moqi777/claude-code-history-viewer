@@ -231,6 +231,61 @@ fn db_err(context: &str, e: impl std::fmt::Display) -> String {
     format!("{context}: {e}")
 }
 
+/// Files remain the source of truth. Sanitize their derived fields on every
+/// import/rebuild as well as during the one-time migration.
+fn redact_fields(fields: &mut [String; 5], keywords: &mut [String]) -> bool {
+    let mut changed = false;
+    for field in fields.iter_mut().chain(keywords) {
+        let clean = super::redact::redact_cookies(field);
+        if clean != *field {
+            *field = clean.into_owned();
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub(super) fn redact_stored(tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
+    let mut changed = false;
+    {
+        let mut read = tx
+            .prepare(
+                "SELECT id,title,problem,cause,solution,conclusion,keywords FROM notes ORDER BY id",
+            )
+            .map_err(|e| db_err("read notes", e))?;
+        let mut update = tx.prepare("UPDATE notes SET title=?1,problem=?2,cause=?3,solution=?4,conclusion=?5,keywords=?6 WHERE id=?7")
+            .map_err(|e| db_err("prepare note redaction", e))?;
+        let rows = read
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?],
+                    r.get::<_, String>(6)?,
+                ))
+            })
+            .map_err(|e| db_err("read notes", e))?;
+        for row in rows {
+            let (id, mut fields, json) = row.map_err(|e| db_err("read note", e))?;
+            let mut keywords: Vec<String> =
+                serde_json::from_str(&json).map_err(|e| db_err("read keywords", e))?;
+            if redact_fields(&mut fields, &mut keywords) {
+                let [title, problem, cause, solution, conclusion] = fields;
+                let json = serde_json::to_string(&keywords).map_err(|e| e.to_string())?;
+                update
+                    .execute(params![
+                        title, problem, cause, solution, conclusion, json, id
+                    ])
+                    .map_err(|e| db_err("redact note", e))?;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        refresh_fts_in(tx)?;
+    }
+    Ok(())
+}
+
 /// Replace the derived rows of one session with the content of its file.
 pub fn index_file(conn: &Connection, file: &NotesFile, hash: &str) -> Result<(), String> {
     let tx = conn
@@ -238,7 +293,17 @@ pub fn index_file(conn: &Connection, file: &NotesFile, hash: &str) -> Result<(),
         .map_err(|e| db_err("begin notes index", e))?;
     let replaced = delete_rows(&tx, &file.source, &file.session_id)?;
     for entry in &file.entries {
-        let keywords = serde_json::to_string(&entry.keywords).map_err(|e| e.to_string())?;
+        let mut fields = [
+            entry.title.clone(),
+            entry.problem.clone(),
+            entry.cause.clone(),
+            entry.solution.clone(),
+            entry.conclusion.clone(),
+        ];
+        let mut clean_keywords = entry.keywords.clone();
+        redact_fields(&mut fields, &mut clean_keywords);
+        let [title, problem, cause, solution, conclusion] = fields;
+        let keywords = serde_json::to_string(&clean_keywords).map_err(|e| e.to_string())?;
         tx.execute(
             "INSERT INTO notes (source, session_id, entry_id, title, problem, cause, solution, \
              conclusion, keywords, seq_from, seq_to, msg_key, msg_at, msg_kind, round_id, digested_at, engine, model) \
@@ -247,11 +312,11 @@ pub fn index_file(conn: &Connection, file: &NotesFile, hash: &str) -> Result<(),
                 file.source,
                 file.session_id,
                 entry.id,
-                entry.title,
-                entry.problem,
-                entry.cause,
-                entry.solution,
-                entry.conclusion,
+                title,
+                problem,
+                cause,
+                solution,
+                conclusion,
                 keywords,
                 i64::try_from(entry.evidence.seq_from).unwrap_or(i64::MAX),
                 i64::try_from(entry.evidence.seq_to).unwrap_or(i64::MAX),
@@ -267,12 +332,12 @@ pub fn index_file(conn: &Connection, file: &NotesFile, hash: &str) -> Result<(),
         .map_err(|e| db_err("insert note", e))?;
         let id = tx.last_insert_rowid();
         let (head, kw, body) = fts_columns(
-            &entry.title,
-            &entry.conclusion,
-            &entry.keywords,
-            &entry.problem,
-            &entry.cause,
-            &entry.solution,
+            &title,
+            &conclusion,
+            &clean_keywords,
+            &problem,
+            &cause,
+            &solution,
         );
         tx.execute(
             "INSERT INTO notes_fts (rowid, head, kw, body) VALUES (?1,?2,?3,?4)",
@@ -352,6 +417,11 @@ pub fn refresh_fts(conn: &Connection) -> Result<(), String> {
     let tx = conn
         .unchecked_transaction()
         .map_err(|e| db_err("begin notes refresh", e))?;
+    refresh_fts_in(&tx)?;
+    tx.commit().map_err(|e| db_err("commit notes refresh", e))
+}
+
+fn refresh_fts_in(tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
     tx.execute_batch(&format!("DROP TABLE IF EXISTS notes_fts; {FTS_DDL}"))
         .map_err(|e| db_err("recreate notes_fts", e))?;
     {
@@ -374,7 +444,7 @@ pub fn refresh_fts(conn: &Connection) -> Result<(), String> {
                 .map_err(|e| db_err("index note", e))?;
         }
     }
-    tx.commit().map_err(|e| db_err("commit notes refresh", e))
+    Ok(())
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]

@@ -517,6 +517,14 @@ mod tests {
     fn serve(body: &'static [u8], honour_range: bool, drop_after: Option<usize>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        // On macOS the first timed connect to a fresh loopback listener can
+        // time out even after accept. Probe it synchronously before using ureq.
+        #[cfg(target_os = "macos")]
+        {
+            let probe = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            drop(listener.accept().unwrap());
+            drop(probe);
+        }
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();

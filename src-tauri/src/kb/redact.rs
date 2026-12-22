@@ -134,12 +134,173 @@ fn redact_blocks(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+// Do this before individual token rules: a previously masked token at the
+// start of a Cookie header must not hide the remaining name/value pairs.
+static COOKIE_START: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r#"(?ix)
+        \b(?:
+            (?P<header>(?:set-)?cookie[\t\x20]*:)
+          | [a-z0-9_.-]*cookie(?:str)?(?:\\?["'])?[\t\x20]*[:=]
+          | (?:tsign\.session\.[\w.-]+|middle_session)[\t\x20]*=
+        )[\t\x20]*
+    "#,
+    )
+    .expect("cookie prefix")
+});
+
+// Only recognize curl in command position, including prompts, paths,
+// quoted commands in JSON, and commands following shell separators.
+static CURL_START: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r#"(?imx)
+        (?:^|[;&|($>`:："'])[\t\x20]*
+        (?:(?:sudo|command|env|bash|exec_command|run_command|powershell)[\t\x20]+
+          | \w+=\S+[\t\x20]+)*
+        (?:[^\s;&|"']*[/\\])?curl(?:\.exe)?[\t\x20]+
+    "#,
+    )
+    .expect("curl command")
+});
+
+/// Delimiters are kept, including backslash-escaped quotes in JSON logs.
+const QUOTES: [&str; 4] = [r#"\""#, r"\'", "\"", "'"];
+
+fn quote(text: &str) -> Option<&str> {
+    QUOTES.into_iter().find(|q| text.starts_with(q))
+}
+
+fn quoted_len(value: &str, delim: &str) -> usize {
+    let mut pos = 0;
+    while let Some(i) = value[pos..].find(delim) {
+        pos += i;
+        if delim == "'"
+            || value[..pos]
+                .bytes()
+                .rev()
+                .take_while(|&b| b == b'\\')
+                .count()
+                % 2
+                == 0
+        {
+            return pos;
+        }
+        pos += delim.len();
+    }
+    value.len()
+}
+
+/// Read just the shell words of this command. Skip quoted arguments as a
+/// unit (including semicolons), and continue onto explicitly joined lines.
+fn curl_values(text: &str, mut pos: usize, ranges: &mut Vec<std::ops::Range<usize>>) {
+    let mut cookie = false;
+    while pos < text.len() {
+        let rest = &text[pos..];
+        if rest.starts_with(['\\', '`', '^'])
+            && (rest[1..].starts_with('\n') || rest[1..].starts_with("\r\n"))
+        {
+            pos += if rest[1..].starts_with('\n') { 2 } else { 3 };
+        } else if rest.starts_with([' ', '\t']) {
+            pos += 1;
+        } else if rest.starts_with([';', '&', '|', '\r', '\n', ')', '#']) {
+            break;
+        } else if let Some(delim) = quote(rest) {
+            let start = pos + delim.len();
+            let end = start + quoted_len(&text[start..], delim);
+            if cookie {
+                ranges.push(start..end);
+            }
+            pos = end + delim.len();
+            cookie = false;
+        } else if cookie {
+            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            let value = rest[..end].trim_end_matches([';', '&', '|', ')']);
+            ranges.push(pos..pos + value.len());
+            pos += value.len();
+            cookie = false;
+        } else if rest.starts_with("--cookie=") {
+            pos += "--cookie=".len();
+            cookie = true;
+        } else {
+            let len = rest
+                .find([' ', '\t', '\r', '\n', ';', '&', '|', ')', '"', '\''])
+                .unwrap_or(rest.len());
+            let word = &rest[..len];
+            if word == "--" {
+                break;
+            }
+            cookie = matches!(word, "-b" | "--cookie");
+            pos += len;
+        }
+    }
+}
+
+// Avoid running the more expensive prefix and shell patterns on ordinary
+// messages, particularly while upgrading a large library.
+static COOKIE_HINT: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i-u:cookie|tsign\.session\.|middle_session|curl)").expect("cookie hint")
+});
+
+pub(super) fn redact_cookies(text: &str) -> Cow<'_, str> {
+    if !COOKIE_HINT.is_match(text) {
+        return Cow::Borrowed(text);
+    }
+    let mut ranges = Vec::new();
+    if text.contains("-b") || text.contains("--cookie") {
+        for command in CURL_START.find_iter(text) {
+            curl_values(text, command.end(), &mut ranges);
+        }
+    }
+    for caps in COOKIE_START.captures_iter(text) {
+        let prefix = caps.get(0).expect("prefix");
+        let mut start = prefix.end();
+        let value = &text[start..];
+        let length = if let Some(delim) = quote(value) {
+            start += delim.len();
+            quoted_len(&text[start..], delim)
+        } else if caps.name("header").is_some() {
+            // In serialized tool output a line break is often still escaped.
+            let line = value.split(['\r', '\n']).next().unwrap_or_default();
+            let line = line.split(r"\n").next().unwrap_or_default();
+            let line = line.strip_suffix(r"\r").unwrap_or(line);
+            let before = &text[..prefix.start()];
+            if let Some(delim) = QUOTES.into_iter().find(|q| before.ends_with(q)) {
+                quoted_len(line, delim)
+            } else {
+                line.len()
+            }
+        } else {
+            value
+                .find(|c: char| c.is_whitespace() || ";\"',})&`".contains(c))
+                .unwrap_or(value.len())
+        };
+        ranges.push(start..start + length);
+    }
+    if ranges.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    ranges.sort_unstable_by_key(|r| r.start);
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    // Known keys can also occur inside a whole header/argument. Keep the
+    // outer span so nested matches cannot consume its closing quote.
+    for range in ranges {
+        if range.start >= cursor {
+            out.push_str(&text[cursor..range.start]);
+            out.push_str(REDACTED);
+            cursor = range.end;
+        }
+    }
+    out.push_str(&text[cursor..]);
+    Cow::Owned(out)
+}
+
 /// `text` with secrets replaced by `[REDACTED]`. Borrows when nothing matched.
 pub fn redact(text: &str) -> Cow<'_, str> {
-    let mut current: Cow<'_, str> = match redact_blocks(text) {
-        Cow::Borrowed(_) => Cow::Borrowed(text),
-        Cow::Owned(done) => Cow::Owned(done),
-    };
+    let mut current = redact_cookies(text);
+    if let Cow::Owned(done) = redact_blocks(&current) {
+        current = Cow::Owned(done);
+    }
     for rule in RULES.iter() {
         if !rule.re.is_match(&current) {
             continue;
@@ -156,6 +317,100 @@ mod tests {
 
     fn r(text: &str) -> String {
         redact(text).into_owned()
+    }
+
+    #[test]
+    fn cookie_headers_and_assignments_mask_whole_values() {
+        for (input, expected) in [
+            (
+                r"Cookie: a=b; c=d\r\nNext: ok",
+                r"Cookie: [REDACTED]\r\nNext: ok",
+            ),
+            (
+                "Cookie: a=1; b=2\r\nNext: ok",
+                "Cookie: [REDACTED]\r\nNext: ok",
+            ),
+            (
+                "Set-Cookie: x=y; Path=/; HttpOnly",
+                "Set-Cookie: [REDACTED]",
+            ),
+            (
+                r#"curl -H "Cookie: access_token=[REDACTED]; extra=y" x"#,
+                r#"curl -H "Cookie: [REDACTED]" x"#,
+            ),
+            ("-H 'cookie: a=1; b=2' x", "-H 'cookie: [REDACTED]' x"),
+            (
+                r#"-H \"COOKIE: a=b; c=d\" x"#,
+                r#"-H \"COOKIE: [REDACTED]\" x"#,
+            ),
+            ("COOKIE = 'a=1; b=2'", "COOKIE = '[REDACTED]'"),
+            (
+                r#"{"cookie": "a=1; b=2", "ok": true}"#,
+                r#"{"cookie": "[REDACTED]", "ok": true}"#,
+            ),
+            (
+                r#"{\"cookie\":\"a=b; c=d\"}"#,
+                r#"{\"cookie\":\"[REDACTED]\"}"#,
+            ),
+            ("cookieStr='a=b; c=d' end", "cookieStr='[REDACTED]' end"),
+            ("my_cookie='a=b; c=d", "my_cookie='[REDACTED]"),
+            (
+                "-Headers @{Cookie='a=1; b=2'; X=1}",
+                "-Headers @{Cookie='[REDACTED]'; X=1}",
+            ),
+            ("-Headers @{Cookie=a=b}", "-Headers @{Cookie=[REDACTED]}"),
+            (
+                "TSIGN.SESSION.COMMON=a; middle_session=b",
+                "TSIGN.SESSION.COMMON=[REDACTED]; middle_session=[REDACTED]",
+            ),
+        ] {
+            assert_eq!(r(input), expected);
+            assert_eq!(r(expected), expected);
+        }
+    }
+
+    #[test]
+    fn cookie_flags_are_scoped_to_the_curl_command() {
+        for (input, expected) in [
+            ("curl -b 'a=1; b=2' url", "curl -b '[REDACTED]' url"),
+            ("curl -b a=b; tar -b 8", "curl -b [REDACTED]; tar -b 8"),
+            ("curl.exe -b a=b url", "curl.exe -b [REDACTED] url"),
+            (
+                r#"curl --cookie "a=b; c=d" url"#,
+                r#"curl --cookie "[REDACTED]" url"#,
+            ),
+            ("curl --cookie a=b url", "curl --cookie [REDACTED] url"),
+            (
+                "sudo /usr/bin/curl --cookie='a=b; c=d' url",
+                "sudo /usr/bin/curl --cookie='[REDACTED]' url",
+            ),
+            (
+                "curl -H 'Accept: a;b' \\\n -b 'a=1' && git branch -b feature",
+                "curl -H 'Accept: a;b' \\\n -b '[REDACTED]' && git branch -b feature",
+            ),
+            (
+                "curl.exe `\r\n -b 'a=b; c=d' | tar -b 2",
+                "curl.exe `\r\n -b '[REDACTED]' | tar -b 2",
+            ),
+        ] {
+            assert_eq!(r(input), expected);
+            assert_eq!(r(expected), expected);
+        }
+        for text in [
+            "getCookie('TSIGN.SESSION.COMMON')",
+            "TOKEN_KEY: 'TSIGN.SESSION.COMMON'",
+            "git branch -b feature",
+            "tar -b 8",
+            "echo curl -b example",
+            "mycurl -b example",
+            "curl url; tar -b 8",
+            "curl url\ngit checkout -b work",
+            "curl -B url",
+            "curl -d 'git branch -b feature' url",
+            "curl -- -b example",
+        ] {
+            assert_eq!(r(text), text);
+        }
     }
 
     #[test]

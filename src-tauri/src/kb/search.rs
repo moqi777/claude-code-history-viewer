@@ -2005,12 +2005,17 @@ pub fn show(index: &Index, params: &ShowParams) -> Result<ShowResponse, SearchEr
     let context = params.context.unwrap_or(DEFAULT_CONTEXT).min(30);
     // Select by position among the visible kinds, so context counts messages
     // the reader can see rather than tool traffic.
-    let ordered: Vec<(u64, String, Option<String>, String, bool, u64)> = {
+    // Walk the (file_id, seq) index backwards for tail. Only materialize
+    // the requested rows, then restore chronological order.
+    let tail = params.tail.filter(|_| params.around.is_none());
+    let order = if tail.is_some() { "DESC" } else { "ASC" };
+    let limit = tail.map_or(-1, |n| i64::try_from(n).unwrap_or(i64::MAX));
+    let mut ordered: Vec<(u64, String, Option<String>, String, bool, u64)> = {
         let mut stmt = index.conn.prepare(&format!(
             "SELECT seq, kind, ts, text, truncated, byte_off FROM messages \
-             WHERE file_id=?1 AND kind IN ({kind_list}) ORDER BY seq"
+             WHERE file_id=?1 AND kind IN ({kind_list}) ORDER BY seq {order} LIMIT ?2"
         ))?;
-        let rows = stmt.query_map([file_id], |r| {
+        let rows = stmt.query_map([file_id, limit], |r| {
             Ok((
                 u64::try_from(r.get::<_, i64>(0)?).unwrap_or(0),
                 r.get(1)?,
@@ -2028,25 +2033,26 @@ pub fn show(index: &Index, params: &ShowParams) -> Result<ShowResponse, SearchEr
         let lo = center.saturating_sub(usize::try_from(context).unwrap_or(4));
         let hi = (center + usize::try_from(context).unwrap_or(4) + 1).min(ordered.len());
         (lo, hi)
-    } else if let Some(tail) = params.tail {
-        (
-            ordered
-                .len()
-                .saturating_sub(usize::try_from(tail).unwrap_or(0)),
-            ordered.len(),
-        )
+    } else if tail.is_some() {
+        ordered.reverse();
+        (0, ordered.len())
     } else {
         let head = usize::try_from(params.head.unwrap_or(DEFAULT_HEAD)).unwrap_or(6);
         (0, head.min(ordered.len()))
     };
-    let max_chars = params.max_chars.unwrap_or(DEFAULT_MAX_CHARS).max(100);
-    let full = params.full == Some(true);
+    let max_chars = params
+        .max_chars
+        .or_else(|| tail.is_none().then_some(DEFAULT_MAX_CHARS));
+    let full = tail.is_some() || params.full == Some(true);
     let mut messages = Vec::new();
     for (seq, kind, at, text, truncated, byte_off) in &ordered[lo..hi] {
         let focus = params.around == Some(*seq);
         let mut body = text.clone();
         let mut was_truncated = *truncated;
-        if full && (focus || params.around.is_none()) && *truncated {
+        // Tool fields are summarized before the row cap, so even an
+        // unflagged legacy tool call may need its original arguments.
+        let recover_tool = tail.is_some() && kind == "tool_use";
+        if recover_tool || (full && (focus || params.around.is_none()) && *truncated) {
             if let Some(raw) =
                 Kind::parse(kind).and_then(|k| full_text(index, &row, file_id, *seq, k, *byte_off))
             {
@@ -2054,7 +2060,11 @@ pub fn show(index: &Index, params: &ShowParams) -> Result<ShowResponse, SearchEr
                 was_truncated = false;
             }
         }
-        let (cut, was_cut) = cut_chars(&redact(&body), max_chars);
+        let clean = redact(&body);
+        let (cut, was_cut) = match max_chars {
+            Some(max) => cut_chars(&clean, max.max(100)),
+            None => (clean.into_owned(), false),
+        };
         messages.push(ShownMessage {
             seq: *seq,
             kind: kind.clone(),

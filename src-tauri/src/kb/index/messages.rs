@@ -195,7 +195,14 @@ fn cap_head(raw: &str, limit: usize) -> (String, bool) {
 fn cap_head_tail(raw: &str, head: usize, tail: usize) -> (String, bool) {
     let cut_needed = raw.len() > head + tail + 8;
     let candidate = if cut_needed {
+        // The start of a long cookie might fall entirely in the discarded
+        // middle. Mask it before detaching the tail from its context.
+        let clean = crate::kb::redact::redact_cookies(raw);
+        let raw = clean.as_ref();
         let h = &raw[..floor_boundary(raw, head + REDACT_MARGIN)];
+        if raw.len() <= head + tail + 8 {
+            return (redact(raw).into_owned(), true);
+        }
         let t = &raw[ceil_boundary(raw, raw.len().saturating_sub(tail + REDACT_MARGIN))..];
         format!("{h} … {t}")
     } else {
@@ -231,8 +238,16 @@ pub fn is_kb_command(command: &str) -> bool {
     KB_COMMAND.is_match(command)
 }
 
+fn tool_field(text: &str, limit: usize, uncapped: bool) -> String {
+    if uncapped {
+        text.to_string()
+    } else {
+        text[..floor_boundary(text, limit)].to_string()
+    }
+}
+
 /// Selected fields of a tool's JSON input, flattened for display and search.
-fn summarise_input(input: &Value) -> String {
+fn summarise_input(input: &Value, uncapped: bool) -> String {
     const KEYS: [&str; 10] = [
         "command",
         "cmd",
@@ -250,24 +265,24 @@ fn summarise_input(input: &Value) -> String {
             let parts: Vec<String> = KEYS
                 .iter()
                 .filter_map(|k| map.get(*k).and_then(Value::as_str))
-                .map(|s| s[..floor_boundary(s, 400)].to_string())
+                .map(|s| tool_field(s, 400, uncapped))
                 .collect();
             if parts.is_empty() {
                 let json = input.to_string();
-                json[..floor_boundary(&json, 300)].to_string()
+                tool_field(&json, 300, uncapped)
             } else {
                 parts.join(" ")
             }
         }
         other => {
             let json = other.to_string();
-            json[..floor_boundary(&json, 300)].to_string()
+            tool_field(&json, 300, uncapped)
         }
     }
 }
 
 /// Antigravity tool arguments use their own (capitalised) names.
-fn summarise_antigravity_args(args: &Value) -> String {
+fn summarise_antigravity_args(args: &Value, uncapped: bool) -> String {
     const KEYS: [&str; 9] = [
         "CommandLine",
         "Path",
@@ -282,10 +297,10 @@ fn summarise_antigravity_args(args: &Value) -> String {
     let parts: Vec<String> = KEYS
         .iter()
         .filter_map(|k| args.get(*k).and_then(Value::as_str))
-        .map(|s| s[..floor_boundary(s, 400)].to_string())
+        .map(|s| tool_field(s, 400, uncapped))
         .collect();
     if parts.is_empty() {
-        summarise_input(args)
+        summarise_input(args, uncapped)
     } else {
         parts.join(" ")
     }
@@ -477,7 +492,7 @@ impl Extractor {
                                 .to_string();
                             let skill_is_kb = name == "Skill"
                                 && input.get("skill").and_then(Value::as_str) == Some("agentkb");
-                            let text = format!("{name} {}", summarise_input(&input));
+                            let text = format!("{name} {}", summarise_input(&input, self.uncapped));
                             self.event(
                                 &at,
                                 Event::ToolUse {
@@ -549,11 +564,8 @@ impl Extractor {
                 let (command, summary) = if kind == "function_call" {
                     let args = str_of("arguments").unwrap_or("");
                     match serde_json::from_str::<Value>(args) {
-                        Ok(v) => (args.to_string(), summarise_input(&v)),
-                        Err(_) => (
-                            args.to_string(),
-                            args[..floor_boundary(args, 300)].to_string(),
-                        ),
+                        Ok(v) => (args.to_string(), summarise_input(&v, self.uncapped)),
+                        Err(_) => (args.to_string(), tool_field(args, 300, self.uncapped)),
                     }
                 } else {
                     let input = str_of("input").unwrap_or("");
@@ -624,7 +636,11 @@ impl Extractor {
                     .tool_pairing
                     .calls(step.step_index.unwrap_or(off), step.tool_calls.len());
                 for (call, id) in step.tool_calls.iter().zip(&ids) {
-                    let text = format!("{} {}", call.name, summarise_antigravity_args(&call.args));
+                    let text = format!(
+                        "{} {}",
+                        call.name,
+                        summarise_antigravity_args(&call.args, self.uncapped)
+                    );
                     self.event(
                         &at,
                         Event::ToolUse {
@@ -892,6 +908,14 @@ mod tests {
         rows.iter()
             .map(|r| format!("{}:{}", r.kind.as_str(), r.text))
             .collect()
+    }
+
+    #[test]
+    fn long_cookie_starting_in_the_omitted_middle_cannot_leak_through_the_tail() {
+        let raw = format!("{}\nCookie: {}\nend", "a".repeat(3000), "x".repeat(2000));
+        let (text, truncated) = cap_head_tail(&raw, RESULT_HEAD, RESULT_TAIL);
+        assert!(truncated && text.ends_with("Cookie: [REDACTED]\nend"));
+        assert!(!text.contains("xxx"));
     }
 
     #[test]

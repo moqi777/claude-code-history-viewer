@@ -14,7 +14,8 @@ use super::sync::{self, KbEnv};
 
 const USAGE: &str = "usage: --kb-sync | --kb-reindex | --kb-backup | --kb-move-data <new dir> \
 | --kb-schedule install|uninstall|status|ensure | --kb-search \"<words>\" [options] \
-| --kb-show <source:session-id> [--around <seq>|--outline [--from <seq>]] [options] | --kb-skill-print claude|codex|antigravity \
+| --kb-show <source:session-id> [--around <seq>|--outline [--from <seq>]|--tail N] [--kinds user,assistant,tool_use,tool_result,tool_error] [options] \
+(--tail N shows the last N matching messages in full, default kinds: user,assistant) | --kb-skill-print claude|codex|antigravity \
 | --kb-digest --auto|--all|--session <source:session-id> [--once]|--test \
 | --kb-embed --auto|--all|--status|--test | --kb-shrink --all|--status \
 | --kb-export <file.agentkb> [--overwrite] [--no-vectors] \

@@ -22,9 +22,9 @@ const SKILL_FILE: &str = "SKILL.md";
 const MARKER_PREFIX: &str = "<!-- agentkb-skill v1";
 /// Template revision; bump when the text changes so installed copies show as stale.
 #[cfg(not(windows))]
-pub const TEMPLATE_VERSION: u32 = 7;
-#[cfg(windows)]
 pub const TEMPLATE_VERSION: u32 = 8;
+#[cfg(windows)]
+pub const TEMPLATE_VERSION: u32 = 9;
 
 /// Windows shells must invoke the console companion, not the GUI subsystem
 /// executable. On other platforms the app remains the command-line entry.
@@ -165,6 +165,8 @@ description: Search the user's past Claude Code, Codex and Antigravity conversat
 4. 对最相关的 1–2 个会话，读上下文再回答：\n\
    - 会话较长或想先看全貌时，先用 `--outline` 看骨架（只列每条用户/助手消息的 `seq`、时间和前约 200 字，工具调用和结果只计数，总输出约 8 KB 以内；超出时按提示加 `--from <seq>` 继续）：\n\
      `{command_exe} --kb-show <source>:<session_id> --outline`\n\
+   - 想看最后几条完整内容用 `--tail N`，默认只看用户和助手。要包含工具消息，加 `--kinds user,assistant,tool_use,tool_result,tool_error`。\n\
+     `{command_exe} --kb-show <source>:<session_id> --tail 5`\n\
    - 再针对关心的 `seq` 用 `--around` 展开正文：\n\
      `{command_exe} --kb-show <source>:<session_id> --around <hits[].seq>`\n\
    若该条 hit 带 `subagent_session_id`，上面的 `<session_id>` 要换成它（命中在子会话里）。\n\
@@ -518,6 +520,10 @@ mod tests {
             );
             assert!(
                 text.contains("--kb-show <source>:<session_id> --around <hits[].seq>"),
+                "{target:?}"
+            );
+            assert!(
+                text.contains("--kb-show <source>:<session_id> --tail 5"),
                 "{target:?}"
             );
             assert!(text.contains("--from <seq>"), "{target:?}");

@@ -698,7 +698,11 @@ fn candidates_go_by_the_last_message_and_the_file_time() {
     // A session with recent messages in an old file is not due.
     const S5: &str = "bbbbbbbb-0000-0000-0000-000000000005";
     let mut text = claude_text(S5, 20, "epsilon");
-    text.push_str(&line(S5, 1, "recent"));
+    let recent = chrono::Utc::now().to_rfc3339();
+    text.push_str(&format!(
+        r#"{{"type":"user","timestamp":"{recent}","message":{{"role":"user","content":"recent"}}}}
+"#
+    ));
     sb.write(&sb.claude_file(S5), &text, 60);
     sb.sync();
     let now = chrono::Utc::now();

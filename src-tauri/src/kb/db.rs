@@ -746,6 +746,48 @@ pub fn load_indexer_state(
     .map_err(|e| err("load indexer state", e))
 }
 
+pub(super) const REDACTION_VERSION_KEY: &str = "cookie_redaction_version";
+
+/// Apply only the new rules to existing rows. Preserve rowids (including FTS
+/// rowids), evidence pointers and note file hashes. A failure rolls back both
+/// indexes and the version, so the next collection retries the whole pass.
+pub(super) fn migrate_cookie_redaction(conn: &Connection) -> Result<(), String> {
+    if get_meta(conn, REDACTION_VERSION_KEY)?.as_deref() == Some("1") {
+        return Ok(());
+    }
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| err("begin redaction", e))?;
+    redact_messages(&tx).map_err(|e| err("redact messages", e))?;
+    super::notes::redact_stored(&tx)?;
+    set_meta(&tx, REDACTION_VERSION_KEY, "1")?;
+    tx.commit().map_err(|e| err("commit redaction", e))
+}
+
+fn redact_messages(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    let mut read = tx.prepare("SELECT id, kind, text FROM messages ORDER BY id")?;
+    let mut update = tx.prepare("UPDATE messages SET text=?1 WHERE id=?2")?;
+    let mut reindex = tx.prepare("UPDATE messages_fts SET body=?1, tool=?2 WHERE rowid=?3")?;
+    let mut rows = read.query([])?;
+    while let Some(row) = rows.next()? {
+        let text = row.get_ref(2)?.as_str()?;
+        let clean = super::redact::redact_cookies(text);
+        if clean != text {
+            let id: i64 = row.get(0)?;
+            let kind = row.get_ref(1)?.as_str()?;
+            let words = tokenize::index_text(&clean);
+            let (body, tool) = if matches!(kind, "user" | "assistant") {
+                (words.as_str(), "")
+            } else {
+                ("", words.as_str())
+            };
+            update.execute(params![clean, id])?;
+            reindex.execute(params![body, tool, id])?;
+        }
+    }
+    Ok(())
+}
+
 /// Apply the message changes of one file inside the caller's transaction.
 /// `replace_all` first drops every stored row of the file (the extractor
 /// started from byte 0, or the file was rewritten).

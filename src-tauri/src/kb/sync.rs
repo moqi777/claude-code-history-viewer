@@ -258,6 +258,7 @@ fn collect(
             message,
         });
     }
+    db::migrate_cookie_redaction(conn)?;
     reconcile_sources(env, conn, &discovery, log, summary)?;
 
     // Reload: moves changed `source_path`s.
@@ -2770,6 +2771,130 @@ mod tests {
             .results[0];
         assert_eq!(hit.session.source_status, "deleted");
         assert!(!hit.resume.available);
+    }
+
+    #[test]
+    fn sync_redacts_old_rows_and_both_indexes_once() {
+        use crate::kb::notes;
+        let sb = Sandbox::new();
+        let ts = "2026-01-01T00:00:00Z";
+        let input = user_line(ts, "unrelated")
+            + &user_line(ts, "Cookie: x=oldmarker")
+            + &tool_line(ts, "t1", "curl -b 'x=oldmarker'");
+        write(&sb.claude_file(), &input);
+        let mut file = notes::testing::sample("claude", CLAUDE_ID, 1);
+        let legacy = "Cookie: x=oldmarker";
+        file.entries[0].solution = legacy.into();
+        notes::write(&sb.env.data, &file).unwrap();
+        assert_eq!(sb.sync().status, "ok");
+        let conn = sb.db();
+        let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        let counts = || {
+            [
+            count("SELECT count(*) FROM messages WHERE instr(text,'oldmarker')>0"),
+            count("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'oldmarker'"),
+            count("SELECT count(*) FROM notes WHERE instr(title||problem||cause||solution||conclusion||keywords,'oldmarker')>0"),
+            count("SELECT count(*) FROM notes_fts WHERE notes_fts MATCH 'oldmarker'"),
+        ]
+        };
+        assert_eq!(counts(), [0; 4]);
+        // Simulate an old on-disk index with matching file hashes and cursors.
+        db::delete_meta(&conn, db::REDACTION_VERSION_KEY).unwrap();
+        conn.execute("UPDATE messages SET text=?1 WHERE seq>1", [legacy])
+            .unwrap();
+        conn.execute_batch("UPDATE messages_fts SET body='oldmarker',tool='' WHERE rowid IN (SELECT id FROM messages WHERE seq>1)").unwrap();
+        conn.execute(
+            "UPDATE notes SET title=?1,problem=?1,cause=?1,solution=?1,conclusion=?1,keywords=?2",
+            [legacy, &serde_json::to_string(&[legacy]).unwrap()],
+        )
+        .unwrap();
+        notes::refresh_fts(&conn).unwrap();
+        assert_eq!(counts(), [2, 2, 1, 1]);
+
+        conn.execute_batch("CREATE TRIGGER fail_note BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT,'stop'); END;").unwrap();
+        assert_eq!(sb.sync().status, "error");
+        assert_eq!(counts(), [2, 2, 1, 1]);
+        assert_eq!(
+            db::get_meta(&conn, db::REDACTION_VERSION_KEY).unwrap(),
+            None
+        );
+        conn.execute_batch("DROP TRIGGER fail_note").unwrap();
+        assert_eq!(sb.sync().status, "ok");
+        assert_eq!(counts(), [0; 4]);
+        assert_eq!(
+            count("SELECT count(*) FROM messages WHERE text='unrelated' AND seq=1"),
+            1
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'body:redacted'"),
+            1
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'tool:redacted'"),
+            1
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM notes_fts WHERE notes_fts MATCH 'redacted'"),
+            1
+        );
+        assert_eq!(
+            db::get_meta(&conn, db::REDACTION_VERSION_KEY)
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+        let rel: String = conn
+            .query_row("SELECT mirror_rel FROM files", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(sb.env.data.mirror_path(&rel).unwrap()).unwrap(),
+            input
+        );
+        // A sentinel added directly to the DB would be masked by a second pass.
+        conn.execute("UPDATE messages SET text=?1 WHERE seq=2", [legacy])
+            .unwrap();
+        assert_eq!(sb.sync().status, "ok");
+        assert_eq!(counts(), [1, 0, 0, 0]);
+    }
+
+    #[test]
+    fn tail_filters_before_limiting_and_recovers_full_redacted_text() {
+        use crate::kb::search::{show_in, ShowParams};
+        let sb = Sandbox::new();
+        let ts = "2026-01-01T00:00:00Z";
+        let long = format!("{}\nCookie: x=hidden; y=hidden\nend", "长".repeat(7000));
+        let reply = "a".repeat(3000);
+        let text = user_line(ts, "earlier")
+            + &user_line(ts, &long)
+            + &assistant_line(ts, serde_json::json!([{"type":"text","text":reply}]))
+            + &tool_line(
+                ts,
+                "t1",
+                &format!("curl -b 'x=hidden' {}toolend", "a".repeat(3000)),
+            );
+        write(&sb.claude_file(), &text);
+        assert_eq!(sb.sync().status, "ok");
+        let mut params = ShowParams {
+            session: CLAUDE_ID.into(),
+            tail: Some(2),
+            ..Default::default()
+        };
+        let messages = show_in(&sb.env.data, &params).unwrap().messages;
+        assert_eq!(messages.len(), 2);
+        assert_eq!(
+            messages[0].text,
+            format!("{}\nCookie: [REDACTED]\nend", "长".repeat(7000))
+        );
+        assert_eq!(messages[1].text, reply);
+        assert!(messages.iter().all(|m| !m.truncated));
+        params.kinds = Some(vec!["assistant".into(), "tool_use".into()]);
+        let messages = show_in(&sb.env.data, &params).unwrap().messages;
+        assert_eq!(messages[0].seq, 3);
+        assert_eq!(messages[1].kind, "tool_use");
+        assert!(!messages[1].text.contains("hidden"));
+        assert!(messages[1].text.ends_with("toolend"));
+        params.tail = Some(0);
+        assert!(show_in(&sb.env.data, &params).unwrap().messages.is_empty());
     }
 
     #[test]
