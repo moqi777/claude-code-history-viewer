@@ -19,5 +19,6 @@
 
 ## 3. 待办
 
-- [ ] 用户批准后 Mac 安装 0.9.3，设置页更新三个 skill
-- [ ] Windows：合并、7 项、Windows 写法实测、打包、安装
+- [x] 2026-12-22 Mac 安装 0.9.3：签名通过、和包逐字节相同；收集 ok、0 错误；真实库 cookie 明文值 0、Cookie 头明文 0（`cookie_redaction_version=1`）；搜索正常。已删旧 App 和 `src-tauri/target`
+- [ ] 用户在设置页更新三个 skill
+- [ ] Windows：合并、7 项、Windows 写法实测、打包、安装（用户已预先批准测完直接装，第 5 节）
