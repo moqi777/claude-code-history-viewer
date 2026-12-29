@@ -59,6 +59,8 @@ pub struct FailureReport {
     pub session_id: String,
     pub title: Option<String>,
     pub attempts: u32,
+    pub kind: store::FailureKind,
+    pub held: bool,
     pub error: Option<String>,
 }
 
@@ -171,7 +173,26 @@ pub fn status(
     if let Some(round) = store::last_done_round(&conn)? {
         report.last_round = Some(report_of(&round, &store::counts(&conn, &round.round_id)?));
     }
-    for item in store::failures(&conn)? {
+    let failures = store::failures(&conn, tz)?;
+    let rules = |recent_only: bool| plan::Rules {
+        cfg,
+        data: &data,
+        cutoff: now,
+        now,
+        recent_only,
+        quiet: false,
+        failures: &failures,
+    };
+    let auto = plan::candidates(&conn, &rules(true))?;
+    let all = plan::candidates(&conn, &rules(false))?;
+    report.pending_auto = auto.len();
+    report.pending_older = all.len().saturating_sub(auto.len());
+    if cfg.enabled && !store::any_round(&conn)? {
+        let capped = &auto[..auto.len().min(cfg.max_sessions_per_round)];
+        report.first_round_tokens = Some(plan::estimate(&conn, cfg, capped, now)?.input_tokens);
+    }
+    for failure in failures {
+        let item = failure.item;
         let title = conn
             .query_row(
                 "SELECT title FROM sessions WHERE source=?1 AND session_id=?2",
@@ -185,25 +206,10 @@ pub fn status(
             session_id: item.session_id,
             title,
             attempts: item.attempts,
+            kind: failure.kind,
+            held: failure.held,
             error: item.last_error,
         });
-    }
-    let rules = |recent_only: bool| plan::Rules {
-        cfg,
-        data: &data,
-        cutoff: now,
-        now,
-        recent_only,
-        quiet: false,
-        honour_failures: true,
-    };
-    let auto = plan::candidates(&conn, &rules(true))?;
-    let all = plan::candidates(&conn, &rules(false))?;
-    report.pending_auto = auto.len();
-    report.pending_older = all.len().saturating_sub(auto.len());
-    if cfg.enabled && !store::any_round(&conn)? {
-        let capped = &auto[..auto.len().min(cfg.max_sessions_per_round)];
-        report.first_round_tokens = Some(plan::estimate(&conn, cfg, capped, now)?.input_tokens);
     }
     Ok(report)
 }
@@ -221,7 +227,7 @@ pub fn estimate_all(config: &KbConfig, now: DateTime<Utc>) -> Result<plan::Estim
         now,
         recent_only: false,
         quiet: true,
-        honour_failures: true,
+        failures: &[],
     };
     let found = plan::candidates(&conn, &rules)?;
     plan::estimate(&conn, &config.digest, &found, now)

@@ -544,7 +544,7 @@ const Summary = ({
           {digestLine != null && (
             <>
               {" · "}
-              <span className={cn(digestLine.attention && "text-warning")}>{digestLine.text}</span>
+              <span className={cn("whitespace-pre-line", digestLine.attention && "text-warning")}>{digestLine.text}</span>
             </>
           )}
         </span>

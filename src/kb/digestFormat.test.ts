@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { describeDigestTest, formatMinutes, formatTokens } from "./digestFormat";
+import { digestStatusFixture } from "./fixtures";
+import { describeDigestTest, digestSummary, formatMinutes, formatTokens } from "./digestFormat";
 
 // A tiny stand-in for i18next that knows two languages' token wording.
 const lang = (scale: string, unit: (n: string) => string) =>
@@ -53,5 +54,24 @@ describe("describeDigestTest", () => {
       expect(v.tone).toBe("error");
       expect(v.text).toContain(`kb.digest.test.${kind}`);
     }
+  });
+});
+
+describe("digestSummary", () => {
+  it("counts only content failures and keeps automatic retries out of the warning count", () => {
+    const env = {
+      kind: "environment", held: false, source: "codex", session_id: "a", title: null, attempts: 3, error: "DNS",
+    } as const;
+    expect(digestSummary(digestStatusFixture({ failures: [env] }), zh)).toEqual({
+      text: 'kb.digest.waitingRetry {"count":1}',
+      attention: false,
+    });
+    const mixed = digestStatusFixture({
+      failures: [env, { ...env, session_id: "b", kind: "content", held: true }, { ...env, session_id: "c", held: true }],
+    });
+    expect(digestSummary(mixed, zh)).toEqual({
+      text: 'kb.summary.digest.failures {"count":1}\nkb.digest.waitingRetry {"count":1}\nkb.digest.heldEnvironment {"count":1}',
+      attention: true,
+    });
   });
 });

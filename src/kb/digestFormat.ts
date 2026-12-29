@@ -1,5 +1,5 @@
 import type { TFunction } from "i18next";
-import type { KbDigestPaused, KbDigestStatus, KbDigestTestReport } from "./types";
+import type { KbDigestFailure, KbDigestPaused, KbDigestStatus, KbDigestTestReport } from "./types";
 import type { Verdict } from "./messages";
 
 /**
@@ -58,7 +58,17 @@ export const formatShortTime = (iso: string): string => {
   });
 };
 
-/** The home page's one-line digest summary, and whether it asks for attention. */
+export const failureCounts = (failures: KbDigestFailure[]) => {
+  const counts = { content: 0, waiting: 0, held: 0 };
+  for (const failure of failures) {
+    if (failure.kind === "content") counts.content++;
+    else if (failure.held) counts.held++;
+    else counts.waiting++;
+  }
+  return counts;
+};
+
+/** The home page's digest summary, and whether it asks for attention. */
 export const digestSummary = (
   digest: KbDigestStatus,
   t: TFunction,
@@ -76,7 +86,12 @@ export const digestSummary = (
   if (!digest.enabled) return { text: t("kb.summary.digest.off"), attention: false };
   if (digest.paused != null) return { text: t("kb.summary.digest.paused"), attention: true };
   if (digest.failures.length > 0) {
-    return { text: t("kb.summary.digest.failures", { count: digest.failures.length }), attention: true };
+    const { content, waiting, held } = failureCounts(digest.failures);
+    const lines = [];
+    if (content) lines.push(t("kb.summary.digest.failures", { count: content }));
+    if (waiting) lines.push(t("kb.digest.waitingRetry", { count: waiting }));
+    if (held) lines.push(t("kb.digest.heldEnvironment", { count: held }));
+    return { text: lines.join("\n"), attention: content + held > 0 };
   }
   const last = digest.last_round;
   const state = last == null ? "never" : last.state === "done" ? "done" : "open";

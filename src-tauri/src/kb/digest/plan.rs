@@ -12,6 +12,7 @@ use chrono::{DateTime, Duration, FixedOffset, TimeZone, Utc};
 use rusqlite::{params, Connection};
 
 use super::input::{self, SessionInfo};
+use super::store;
 use crate::kb::config::DigestConfig;
 use crate::kb::db;
 use crate::kb::paths::DataPaths;
@@ -28,8 +29,6 @@ pub struct Candidate {
     /// The later of the session's and its sub-agents' last activity.
     pub activity: DateTime<Utc>,
     pub new_messages: usize,
-    /// Newest digest-readable message (not `tool_result`).
-    pub newest_seq: u64,
 }
 
 pub struct Rules<'a> {
@@ -42,8 +41,8 @@ pub struct Rules<'a> {
     pub recent_only: bool,
     /// Leave out sessions with a message newer than `quiet_minutes`.
     pub quiet: bool,
-    /// Leave out sessions that failed all attempts and have nothing new.
-    pub honour_failures: bool,
+    /// Automatic runs use unresolved failures. Manual runs pass an empty slice.
+    pub failures: &'a [store::Unresolved],
 }
 
 fn parse(ts: Option<&str>) -> Option<DateTime<Utc>> {
@@ -82,15 +81,16 @@ pub fn candidates(conn: &Connection, rules: &Rules<'_>) -> Result<Vec<Candidate>
     let recent_from = rules.now - Duration::days(i64::from(rules.cfg.recent_days));
     let quiet_from = rules.now - Duration::minutes(i64::from(rules.cfg.quiet_minutes));
 
+    let failures: HashMap<_, _> = rules
+        .failures
+        .iter()
+        .map(|f| ((f.item.source.as_str(), f.item.session_id.as_str()), f.held))
+        .collect();
     let mut stmt = conn
-        .prepare(&format!(
-            "SELECT s.file_id, s.source, s.session_id, s.title, s.project_name, s.cwd, \
-                    s.last_activity_at, \
-                    COALESCE((SELECT MAX(seq) FROM messages m WHERE m.file_id=s.file_id \
-                              AND m.kind IN ({})), 0) \
-                 FROM sessions s WHERE s.is_subagent=0 AND s.cwd_excluded=0",
-            super::store::INPUT_KINDS
-        ))
+        .prepare(
+            "SELECT s.file_id, s.source, s.session_id, s.title, s.project_name, s.cwd, s.last_activity_at \
+             FROM sessions s WHERE s.is_subagent=0 AND s.cwd_excluded=0"
+        )
         .map_err(|e| format!("prepare sessions: {e}"))?;
     let mut count = conn
         .prepare(&format!(
@@ -101,24 +101,21 @@ pub fn candidates(conn: &Connection, rules: &Rules<'_>) -> Result<Vec<Candidate>
         .map_err(|e| format!("prepare count: {e}"))?;
     let rows = stmt
         .query_map([], |r| {
-            Ok((
-                SessionInfo {
-                    file_id: r.get(0)?,
-                    source: r.get(1)?,
-                    session_id: r.get(2)?,
-                    title: r.get(3)?,
-                    project: r.get(4)?,
-                    cwd: r.get(5)?,
-                    last_activity_at: r.get(6)?,
-                },
-                u64::try_from(r.get::<_, i64>(7)?).unwrap_or(0),
-            ))
+            Ok(SessionInfo {
+                file_id: r.get(0)?,
+                source: r.get(1)?,
+                session_id: r.get(2)?,
+                title: r.get(3)?,
+                project: r.get(4)?,
+                cwd: r.get(5)?,
+                last_activity_at: r.get(6)?,
+            })
         })
         .map_err(|e| format!("read sessions: {e}"))?;
 
     let mut out = Vec::new();
     for row in rows {
-        let (info, newest_seq) = row.map_err(|e| format!("read sessions: {e}"))?;
+        let info = row.map_err(|e| format!("read sessions: {e}"))?;
         // The digest's own working directory is never digested, whatever the
         // user's exclusion list says.
         if db::is_cwd_excluded(info.cwd.as_deref(), &work_rule) {
@@ -130,7 +127,12 @@ pub fn candidates(conn: &Connection, rules: &Rules<'_>) -> Result<Vec<Candidate>
             .copied()
             .unwrap_or((0, false));
         let has_notes = digested.contains_key(&(info.source.clone(), info.session_id.clone()));
-        if rules.recent_only && activity < recent_from && !partial {
+        // Unresolved environment failures remain eligible even after the
+        // original conversation ages out of the recent activity window.
+        let held = failures.get(&(info.source.as_str(), info.session_id.as_str()));
+        if held == Some(&true)
+            || (rules.recent_only && activity < recent_from && !partial && held.is_none())
+        {
             continue;
         }
         if rules.quiet && activity > quiet_from {
@@ -165,18 +167,12 @@ pub fn candidates(conn: &Connection, rules: &Rules<'_>) -> Result<Vec<Candidate>
         if new_messages < needed.min(if partial { 1 } else { usize::MAX }) {
             continue;
         }
-        if rules.honour_failures
-            && super::store::is_held(conn, &info.source, &info.session_id, newest_seq)?
-        {
-            continue;
-        }
         out.push(Candidate {
             info,
             digested_seq,
             partial,
             activity,
             new_messages,
-            newest_seq,
         });
     }
     out.sort_by_key(|c| std::cmp::Reverse(c.activity));
@@ -307,7 +303,7 @@ pub fn daily_estimate(
         now,
         recent_only: true,
         quiet: false,
-        honour_failures: false,
+        failures: &[],
     };
     let mut per_day: HashMap<chrono::NaiveDate, u64> = HashMap::new();
     for candidate in candidates(conn, &rules)? {
@@ -371,7 +367,7 @@ mod tests {
             now: utc(now),
             recent_only,
             quiet: true,
-            honour_failures: true,
+            failures: &[],
         }
     }
 
@@ -407,7 +403,7 @@ mod tests {
                 now: cutoff,
                 recent_only: false,
                 quiet: false,
-                honour_failures: false,
+                failures: &[],
             };
             let found = candidates(&kb.conn, &rules).unwrap();
             let info = input::session_info(&kb.conn, "codex", "s")
@@ -556,9 +552,10 @@ mod tests {
         let hash = crate::kb::notes::write(&kb.data, &notes).unwrap();
         crate::kb::notes::index_file(&kb.conn, &notes, &hash).unwrap();
         let count = |kb: &TestKb| {
-            candidates(&kb.conn, &rules(&cfg, &kb.data, now, true))
-                .unwrap()
-                .len()
+            let failures = store::failures(&kb.conn, cn()).unwrap();
+            let mut rules = rules(&cfg, &kb.data, now, true);
+            rules.failures = &failures;
+            candidates(&kb.conn, &rules).unwrap().len()
         };
         assert_eq!(count(&kb), 0, "everything is digested");
 
@@ -576,8 +573,8 @@ mod tests {
             .unwrap();
         kb.conn
             .execute(
-                "INSERT INTO digest_items (round_id, source, session_id, state, attempts, seq_to) \
-                 VALUES ('r1','claude','s','failed',3,8)",
+                "INSERT INTO digest_items (round_id, source, session_id, state, attempts, seq_to, last_error) \
+                 VALUES ('r1','claude','s','failed',3,8,'invalid answer: missing keywords')",
                 [],
             )
             .unwrap();

@@ -136,15 +136,6 @@ impl Failure {
             Self::Other(_) => "failed",
         }
     }
-
-    /// Failures that say nothing about the session itself: retry later, and
-    /// do not use up one of its attempts.
-    pub const fn is_environmental(&self) -> bool {
-        matches!(
-            self,
-            Self::Quota(_) | Self::Auth(_) | Self::Config(_) | Self::Cancelled
-        )
-    }
 }
 
 pub struct Call<'a> {
@@ -1083,7 +1074,7 @@ fn parse_claude(output: &Output) -> Result<Reply, Failure> {
             &output.stderr
         };
         return Err(if output.success {
-            Failure::Other("the answer is not JSON".to_string())
+            Failure::Other(super::NOT_JSON.to_string())
         } else {
             classify(None, detail)
         });
@@ -1288,7 +1279,7 @@ fn parse_antigravity(output: &Output) -> Result<Reply, Failure> {
                 .unwrap_or("the AI process failed");
             return Err(classify_antigravity_error(agy_error.as_ref(), detail));
         }
-        return Err(Failure::Other("the answer is not JSON".to_string()));
+        return Err(Failure::Other(super::NOT_JSON.to_string()));
     };
 
     if res.get("finished_reason").and_then(Value::as_str) == Some("print_timeout") {
@@ -1560,9 +1551,6 @@ mod tests {
             classify(Some(404), "There's an issue with the selected model"),
             Failure::Other(_)
         ));
-        assert!(Failure::Quota(String::new()).is_environmental());
-        assert!(!Failure::Timeout.is_environmental());
-        assert!(!Failure::Other(String::new()).is_environmental());
     }
 
     fn output(stdout: &str, success: bool) -> Output {

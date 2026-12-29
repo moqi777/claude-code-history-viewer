@@ -47,7 +47,11 @@ use super::notes::{self, EngineInfo, NotesFile};
 use super::paths::DataPaths;
 use super::redact::redact;
 
-/// Failures a session may have before it is left alone.
+// These diagnostics are also the stable markers for pre-0.9.4 failure rows.
+const INVALID_ANSWER: &str = "invalid answer:";
+const NOT_JSON: &str = "the answer is not JSON";
+
+/// Maximum counted attempts per session in one round.
 pub const MAX_ATTEMPTS: u32 = 3;
 const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 const PAUSE_AFTER: Duration = Duration::from_secs(60 * 60);
@@ -230,7 +234,7 @@ fn ensure_daily_round(env: &DigestEnv, conn: &Connection) -> Result<Option<Round
         now,
         recent_only: true,
         quiet: true,
-        honour_failures: true,
+        failures: &store::failures(conn, env.tz)?,
     };
     let mut found = plan::candidates(conn, &rules)?;
     found.truncate(env.config.max_sessions_per_round);
@@ -299,7 +303,7 @@ fn plan_manual(
             now,
             recent_only: false,
             quiet: true,
-            honour_failures: true,
+            failures: &[],
         };
         plan::candidates(conn, &rules)?
             .into_iter()
@@ -842,7 +846,7 @@ fn digest_session(
                 ));
             },
         )
-        .map_err(|e| Failure::Other(format!("invalid answer: {e}")))?;
+        .map_err(|e| Failure::Other(format!("{INVALID_ANSWER} {e}")))?;
 
         let at = plan::rfc3339(env.now());
         let file_id = info.file_id;

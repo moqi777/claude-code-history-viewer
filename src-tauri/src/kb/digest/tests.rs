@@ -407,9 +407,10 @@ fn a_session_that_keeps_failing_is_given_up_after_three_attempts() {
     rig.at("2026-10-16T09:00:00Z");
     assert_eq!(rig.run().status, "idle");
     assert_eq!(rig.ai.calls(), 4);
-    let failures = store::failures(&rig.kb.conn).unwrap();
+    let failures = store::failures(&rig.kb.conn, rig.env().tz).unwrap();
     assert_eq!(failures.len(), 1);
     assert!(failures[0]
+        .item
         .last_error
         .as_deref()
         .unwrap()
@@ -1097,7 +1098,7 @@ impl Rig {
         .unwrap();
         conn.execute(
             "INSERT INTO digest_items (round_id, source, session_id, state, attempts, last_error, \
-             seq_to, finished_at) VALUES ('old','claude',?1,'failed',3,'boom',?2,'2026-10-15T00:30:00Z')",
+             seq_to, finished_at) VALUES ('old','claude',?1,'failed',3,'invalid answer: missing keywords',?2,'2026-10-15T00:30:00Z')",
             params![id, i64::try_from(inputs + tails).unwrap()],
         )
         .unwrap();
@@ -1115,7 +1116,7 @@ impl Rig {
     }
 
     fn failing(&self) -> usize {
-        store::failures(&self.kb.conn).unwrap().len()
+        store::failures(&self.kb.conn, self.env().tz).unwrap().len()
     }
 
     fn readable_left(&self, id: &str, digested: usize) -> bool {
@@ -1215,14 +1216,18 @@ fn a_session_that_only_gained_tool_results_is_neither_failing_nor_digested_again
 fn a_held_session_stays_held_until_a_readable_message_arrives() {
     let rig = Rig::new();
     let file = rig.failed_with_tail("held", 6, 1);
-    let newest = |rig: &Rig| store::newest_input_seq(&rig.kb.conn, "claude", "held").unwrap();
-    assert_eq!(newest(&rig), 6);
-    assert!(store::is_held(&rig.kb.conn, "claude", "held", newest(&rig)).unwrap());
+    let held = || {
+        store::failures(&rig.kb.conn, rig.env().tz)
+            .unwrap()
+            .iter()
+            .any(|f| f.held)
+    };
+    assert!(held());
     rig.kb
         .messages(file, 8, &[("tool_result", "2026-10-15T14:05:00Z", "x")]);
-    assert!(store::is_held(&rig.kb.conn, "claude", "held", newest(&rig)).unwrap());
+    assert!(held());
     rig.kb.chat_more(file, 9);
-    assert!(!store::is_held(&rig.kb.conn, "claude", "held", newest(&rig)).unwrap());
+    assert!(!held());
 }
 
 #[test]
@@ -1318,7 +1323,7 @@ fn antigravity_engine_end_to_end_test_call_digest_pauses_and_redaction() {
         vec![("ag-a".into(), "pending".into(), 0)]
     );
 
-    // 5. print_timeout -> treated as Timeout (non-environmental, retried).
+    // 5. print_timeout -> treated as Timeout (counts against this round, retried).
     let mut rig = Rig::new();
     rig.cfg.engine = "antigravity".into();
     rig.session("ag-t", 6, "2026-10-15T14:00:00Z");
@@ -1330,4 +1335,173 @@ fn antigravity_engine_end_to_end_test_call_digest_pauses_and_redaction() {
         rig.item_states(&summary.rounds[0]),
         vec![("ag-t".into(), "pending".into(), 1)]
     );
+}
+
+// ---- P13: derive retry policy from historical errors without migrations.
+
+#[test]
+fn only_invalid_answers_are_content_failures() {
+    use store::FailureKind::{self, Content, Environment};
+    for error in [
+        "invalid answer: entry 5: a keyword is longer than 40 characters",
+        "invalid answer: the answer is not the expected JSON: missing field",
+        "invalid answer: entry 1: message range #1-#10 is outside #1-#6",
+        "the answer is not JSON",
+    ] {
+        assert_eq!(FailureKind::from_error(Some(error)), Content, "{error}");
+    }
+    for error in [
+        "workspace routing discovery timed out",
+        "Your access token could not be refreshed",
+        "This organization has been disabled",
+        "Can't reach the API server",
+        "ECONNRESET",
+        "DNS lookup failed",
+        "cannot start codex",
+        "the AI did not answer in time",
+        "the AI returned no answer",
+        "failed to load JSON configuration",
+        "unrecognised error",
+    ] {
+        assert_eq!(FailureKind::from_error(Some(error)), Environment, "{error}");
+    }
+    assert_eq!(FailureKind::from_error(None), Environment);
+}
+
+#[test]
+fn the_last_attempt_decides_tomorrows_retry_and_manual_all_includes_held() {
+    let mut rig = Rig::new();
+    rig.cfg.recent_days = 1;
+    rig.session("network", 6, "2026-10-15T14:00:00Z");
+    rig.session("content", 6, "2026-10-15T13:00:00Z");
+    // At each retry time the newer session runs first.
+    for (i, mode) in ["bad_json", "fail", "bad_range", "fail", "fail", "bad_range"]
+        .iter()
+        .enumerate()
+    {
+        rig.ai.mode_for_call(i + 1, mode);
+    }
+    assert_eq!(rig.run().retried, 2);
+    rig.at("2026-10-16T00:10:00Z");
+    assert_eq!(rig.run().retried, 2);
+    rig.at("2026-10-16T00:20:00Z");
+    assert_eq!(rig.run().failed, 2);
+    assert_eq!(rig.ai.calls(), 6);
+    rig.at("2026-10-17T00:00:00Z");
+    let cfg = rig_config(&rig);
+    let report = status::status(&cfg, rig.clock_now(), rig.env().tz).unwrap();
+    assert_eq!(report.pending_auto, 1);
+    assert_eq!(report.failures.len(), 2);
+    for f in report.failures {
+        assert_eq!(f.held, f.session_id == "content");
+        assert_eq!(f.kind == store::FailureKind::Content, f.held);
+    }
+    assert_eq!(
+        status::estimate_all(&cfg, rig.clock_now())
+            .unwrap()
+            .sessions,
+        2
+    );
+    rig.ai.mode("ok");
+    assert_eq!(rig.run().done, 1);
+    assert!(rig.note("network").is_some());
+    assert!(rig.note("content").is_none());
+    assert_eq!(
+        status::estimate_all(&cfg, rig.clock_now())
+            .unwrap()
+            .sessions,
+        1
+    );
+    assert_eq!(run(&rig.env(), Trigger::Gui, &Scope::All).unwrap().done, 1);
+    assert!(rig.note("content").is_some());
+    assert_eq!(rig.failing(), 0);
+}
+
+#[test]
+fn seven_consecutive_environment_days_hold_until_manual_retry() {
+    let mut rig = Rig::new();
+    rig.cfg.recent_days = 1;
+    rig.session("network", 6, "2026-10-15T14:00:00Z");
+    rig.ai.mode("fail");
+    let mut env = rig.env();
+    env.retry_after = Duration::ZERO;
+    for day in 16..=22 {
+        rig.at(&format!("2026-10-{day}T00:00:00Z"));
+        let summary = run(&env, Trigger::Auto, &Scope::Auto).unwrap();
+        assert_eq!((summary.retried, summary.failed), (2, 1));
+        let report = status::status(&rig_config(&rig), rig.clock_now(), env.tz).unwrap();
+        assert_eq!(report.failures.len(), 1);
+        assert_eq!(report.failures[0].kind, store::FailureKind::Environment);
+        assert_eq!(report.failures[0].held, day == 22);
+    }
+    rig.at("2026-10-23T00:00:00Z");
+    rig.ai.mode("ok");
+    assert_eq!(rig.run().done, 0);
+    assert_eq!(rig.ai.calls(), 21);
+    assert_eq!(run(&env, Trigger::Gui, &Scope::All).unwrap().done, 1);
+    assert_eq!(rig.failing(), 0);
+}
+
+#[test]
+fn old_rows_use_local_days_gaps_and_latest_error_without_rewriting_history() {
+    let rig = Rig::new();
+    let conn = &rig.kb.conn;
+    let env = rig.env();
+    let file = rig.failed_with_tail("old", 6, 1);
+    let original = store::items(conn, "old").unwrap();
+    rig.failed_with_tail("other", 6, 1);
+    let failed = |id: &str, when: &str, error: &str| {
+        let round = new_round(&env, id, "manual", utc(when), Trigger::Gui);
+        store::insert_round(conn, &round).unwrap();
+        store::add_item(conn, id, "claude", "old").unwrap();
+        let item = store::items(conn, id).unwrap().remove(0);
+        store::mark_failed(conn, &item, error, 7, when).unwrap();
+        store::set_round_state(conn, id, "done", Some(when)).unwrap();
+    };
+    let held = || {
+        let report = status::status(&rig_config(&rig), rig.clock_now(), env.tz).unwrap();
+        assert!(report
+            .failures
+            .iter()
+            .any(|f| f.session_id == "other" && f.held));
+        report
+            .failures
+            .iter()
+            .any(|f| f.session_id == "old" && f.held)
+    };
+    assert!(held());
+    failed("a", "2026-10-16T01:00:00Z", "ECONNRESET");
+    assert!(!held());
+    // No failure on the 17th. Two on the local 18th, then five more days.
+    failed("b", "2026-10-17T16:01:00Z", "ECONNRESET");
+    for day in 18..=23 {
+        failed(
+            &format!("d{day}"),
+            &format!("2026-10-{day}T01:00:00Z"),
+            "DNS",
+        );
+    }
+    assert!(!held());
+    // Local midnight starts day seven, even though it is still the 23rd UTC.
+    failed("last", "2026-10-23T16:00:00Z", "DNS");
+    assert!(held());
+    // The normal 60-round history limit cannot erase an active hold.
+    for n in 0..61 {
+        let mut round = new_round(
+            &env,
+            &format!("empty-{n}"),
+            "manual",
+            env.now(),
+            Trigger::Gui,
+        );
+        round.state = "done".into();
+        store::insert_round(conn, &round).unwrap();
+    }
+    store::prune_rounds(conn).unwrap();
+    assert!(held());
+    assert_eq!(store::items(conn, "old").unwrap()[0], original[0]);
+    rig.kb.chat_more(file, 8);
+    assert_eq!(rig.failing(), 1);
+    store::prune_rounds(conn).unwrap();
+    assert!(store::get_round(conn, "last").unwrap().is_none());
 }

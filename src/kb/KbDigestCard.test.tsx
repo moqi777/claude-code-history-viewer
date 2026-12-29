@@ -138,7 +138,7 @@ describe("KbDigestCard", () => {
     mocks.api.digestRun.mockResolvedValue({ state: "started" });
     show({
       failures: [
-        { source: "claude", session_id: "abc", title: "Broken one", attempts: 3, error: "invalid answer: no keywords" },
+        { kind: "content", held: true, source: "claude", session_id: "abc", title: "Broken one", attempts: 3, error: "invalid answer: no keywords" },
       ],
     });
     expect(screen.getByRole("alert").textContent).toContain('"count":1');
@@ -151,6 +151,26 @@ describe("KbDigestCard", () => {
     );
   });
 
+  it("separates content failures, scheduled retries and seven-day holds", async () => {
+    const base = { source: "codex", kind: "environment", held: false, attempts: 3, error: "DNS" };
+    show({
+      failures: [
+        { ...base, session_id: "a", title: "A" },
+        { ...base, session_id: "b", title: "B" },
+        { ...base, session_id: "c", title: "C", held: true },
+        { ...base, session_id: "d", title: "D", held: true, kind: "content", error: "invalid answer: range" },
+      ],
+    });
+    expect(screen.getByRole("alert").textContent).toContain('"count":1');
+    expect(screen.getByText(/kb\.digest\.waitingRetry/).textContent).toContain('"count":2');
+    expect(screen.getByText(/kb\.digest\.heldEnvironment/).textContent).toContain('"count":1');
+    fireEvent.click(screen.getByRole("button", { name: "kb.digest.viewFailures" }));
+    expect(await screen.findAllByText("kb.digest.environmentRetry")).toHaveLength(2);
+    expect(screen.getByText("kb.digest.environmentLimit")).toBeTruthy();
+    expect(screen.getByText(/invalid answer: range/)).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "kb.digest.retry" })).toHaveLength(4);
+  });
+
   it("retrying a finished session shows a translated reason, not the backend's English", async () => {
     mocks.api.digestRun.mockResolvedValue({
       state: "nothing",
@@ -158,7 +178,7 @@ describe("KbDigestCard", () => {
       message: "nothing new in this session since its last note",
     });
     show({
-      failures: [{ source: "claude", session_id: "abc", title: "Old one", attempts: 3, error: "boom" }],
+      failures: [{ kind: "content", held: true, source: "claude", session_id: "abc", title: "Old one", attempts: 3, error: "boom" }],
     });
     fireEvent.click(screen.getByRole("button", { name: "kb.digest.viewFailures" }));
     await screen.findByText("Old one");

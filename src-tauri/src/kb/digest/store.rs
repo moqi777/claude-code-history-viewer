@@ -3,6 +3,7 @@
 //! (retries, failures), not user data: losing it costs nothing but the
 //! failure counters, because what has been digested is told by `notes/`.
 
+use chrono::{DateTime, FixedOffset};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
@@ -139,9 +140,14 @@ pub fn supersede_open(conn: &Connection, kind: &str, except: &str) -> Result<(),
 }
 
 pub fn prune_rounds(conn: &Connection) -> Result<(), String> {
+    // A burst of manual runs must not erase a hold or part of a retry streak.
     conn.execute(
-        "DELETE FROM digest_rounds WHERE state<>'open' AND rowid <= \
-         (SELECT COALESCE(MAX(rowid),0) FROM digest_rounds) - ?1",
+        &format!(
+            "DELETE FROM digest_rounds WHERE state<>'open' AND rowid <= \
+             (SELECT COALESCE(MAX(rowid),0) FROM digest_rounds) - ?1 \
+             AND round_id NOT IN (SELECT i.round_id FROM digest_items i WHERE {})",
+            unresolved()
+        ),
         [ROUNDS_KEPT],
     )
     .map_err(|e| err("prune rounds", e))?;
@@ -317,7 +323,7 @@ pub fn mark_pending(
 }
 
 /// Out of attempts. `seq_to` is the newest message at that time: the session
-/// is not tried again until it has newer ones.
+/// may be held until it has newer ones, depending on the error history.
 pub fn mark_failed(
     conn: &Connection,
     item: &Item,
@@ -404,75 +410,106 @@ pub fn counts(conn: &Connection, round_id: &str) -> Result<Counts, String> {
 /// count and the failure checks all use this one list (kind/seq only).
 pub const INPUT_KINDS: &str = "'user','assistant','tool_use','tool_error'";
 
-/// Highest seq of a digest-readable message of the session (0 when none).
-pub fn newest_input_seq(conn: &Connection, source: &str, session_id: &str) -> Result<u64, String> {
-    conn.query_row(
-        &format!(
-            "SELECT COALESCE(MAX(m.seq),0) FROM messages m JOIN sessions s ON s.file_id=m.file_id \
-             WHERE s.source=?1 AND s.session_id=?2 AND m.kind IN ({INPUT_KINDS})"
-        ),
-        [source, session_id],
-        |r| r.get::<_, i64>(0),
-    )
-    .map(|n| u64::try_from(n).unwrap_or(0))
-    .map_err(|e| err("read newest input", e))
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    Content,
+    Environment,
 }
 
-/// Failed sessions that are still unresolved. A failure is resolved when every
-/// digest-readable message inside its range (`seq <= seq_to`) is covered by the
-/// digest cursor, so a tail of `tool_result` rows never keeps it alive; it also
-/// stops counting once the session has grown readable messages past its range.
-/// Worked out at read time; history rows are never changed.
-pub fn failures(conn: &Connection) -> Result<Vec<Item>, String> {
+impl FailureKind {
+    /// Only errors produced by answer validation or parsing count as content.
+    /// Unknown CLI diagnostics (even ones mentioning JSON) default to retry.
+    pub fn from_error(error: Option<&str>) -> Self {
+        let error = error.unwrap_or_default().trim();
+        if error.starts_with(super::INVALID_ANSWER) || error == super::NOT_JSON {
+            Self::Content
+        } else {
+            Self::Environment
+        }
+    }
+}
+
+pub struct Unresolved {
+    pub item: Item,
+    pub kind: FailureKind,
+    pub held: bool,
+}
+
+const ENVIRONMENT_DAYS: usize = 7;
+
+/// New readable messages or a cursor covering all readable input resolve a
+/// failure. Tool results alone do neither. Never rewrite historical rows.
+fn unresolved() -> String {
+    format!(
+        "i.state='failed'
+         AND EXISTS (SELECT 1 FROM messages m JOIN sessions s ON s.file_id=m.file_id
+             WHERE s.source=i.source AND s.session_id=i.session_id
+             AND m.kind IN ({INPUT_KINDS}) AND m.seq<=COALESCE(i.seq_to,0)
+             AND m.seq>COALESCE((SELECT digested_seq FROM digest_sessions d
+                 WHERE d.source=i.source AND d.session_id=i.session_id),0))
+         AND NOT EXISTS (SELECT 1 FROM messages m JOIN sessions s ON s.file_id=m.file_id
+             WHERE s.source=i.source AND s.session_id=i.session_id
+             AND m.kind IN ({INPUT_KINDS}) AND m.seq>COALESCE(i.seq_to,0))"
+    )
+}
+
+/// Walk back from the last failure, counting distinct consecutive local dates.
+/// A gap or a different kind ends the streak. A hold survives days without runs.
+fn environment_streak(history: &[Item], tz: FixedOffset) -> usize {
+    let mut days = 0;
+    let mut previous = None;
+    for item in history {
+        if FailureKind::from_error(item.last_error.as_deref()) != FailureKind::Environment {
+            break;
+        }
+        let Some(at) = item
+            .finished_at
+            .as_deref()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        else {
+            break;
+        };
+        let day = at.with_timezone(&tz).date_naive();
+        if previous == Some(day) {
+            continue;
+        }
+        if previous.is_some() && previous != day.succ_opt() {
+            break;
+        }
+        previous = Some(day);
+        days += 1;
+    }
+    days
+}
+
+/// One decision per session, shared by automatic planning and the home page.
+pub fn failures(conn: &Connection, tz: FixedOffset) -> Result<Vec<Unresolved>, String> {
     let mut stmt = conn
         .prepare(&format!(
-            "SELECT {ITEM_COLUMNS} FROM digest_items i WHERE i.state='failed' \
-             AND EXISTS (SELECT 1 FROM messages m JOIN sessions s ON s.file_id=m.file_id \
-                 WHERE s.source=i.source AND s.session_id=i.session_id \
-                 AND m.kind IN ({INPUT_KINDS}) AND m.seq<=COALESCE(i.seq_to,0) \
-                 AND m.seq>COALESCE((SELECT digested_seq FROM digest_sessions d \
-                     WHERE d.source=i.source AND d.session_id=i.session_id),0)) \
-             AND NOT EXISTS (SELECT 1 FROM messages m JOIN sessions s ON s.file_id=m.file_id \
-                 WHERE s.source=i.source AND s.session_id=i.session_id \
-                 AND m.kind IN ({INPUT_KINDS}) AND m.seq>COALESCE(i.seq_to,0)) \
-             ORDER BY i.finished_at DESC"
+            "SELECT {ITEM_COLUMNS} FROM digest_items i WHERE {} \
+             ORDER BY source, session_id, finished_at DESC, i.rowid DESC",
+            unresolved()
         ))
         .map_err(|e| err("prepare failures", e))?;
     let rows = stmt
         .query_map([], item_from)
+        .and_then(Iterator::collect::<Result<Vec<_>, _>>)
         .map_err(|e| err("read failures", e))?;
-    let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for row in rows {
-        let item = row.map_err(|e| err("read failures", e))?;
-        if seen.insert((item.source.clone(), item.session_id.clone())) {
-            out.push(item);
-        }
+    for history in rows.chunk_by(|a, b| a.source == b.source && a.session_id == b.session_id) {
+        let item = &history[0];
+        let kind = FailureKind::from_error(item.last_error.as_deref());
+        let held =
+            kind == FailureKind::Content || environment_streak(history, tz) >= ENVIRONMENT_DAYS;
+        out.push(Unresolved {
+            item: item.clone(),
+            kind,
+            held,
+        });
     }
+    out.sort_by(|a, b| b.item.finished_at.cmp(&a.item.finished_at));
     Ok(out)
-}
-
-/// A session that failed all its attempts and has nothing new since.
-/// `newest_input_seq` is the newest digest-readable message (not `tool_result`).
-pub fn is_held(
-    conn: &Connection,
-    source: &str,
-    session_id: &str,
-    newest_input_seq: u64,
-) -> Result<bool, String> {
-    conn.query_row(
-        "SELECT 1 FROM digest_items WHERE source=?1 AND session_id=?2 AND state='failed' \
-         AND COALESCE(seq_to,0) >= ?3 LIMIT 1",
-        params![
-            source,
-            session_id,
-            i64::try_from(newest_input_seq).unwrap_or(i64::MAX)
-        ],
-        |_| Ok(()),
-    )
-    .optional()
-    .map(|v| v.is_some())
-    .map_err(|e| err("check held", e))
 }
 
 // ---- meta flags ----------------------------------------------------------

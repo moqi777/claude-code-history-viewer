@@ -13,7 +13,7 @@ import {
 } from "@/components/ui";
 import { formatTime } from "@/utils/time";
 import { kbApi } from "./api";
-import { formatMinutes, formatTokens, pausedText } from "./digestFormat";
+import { failureCounts, formatMinutes, formatTokens, pausedText } from "./digestFormat";
 import type { KbDigestEstimate, KbDigestFailure, KbDigestStatus } from "./types";
 import { useKbStore } from "./useKbStore";
 import { nothingText } from "./digestNothing";
@@ -114,6 +114,7 @@ const Body = ({
 }) => {
   const { t } = useTranslation();
   const { running, paused, last_round: last } = digest;
+  const { content, waiting, held } = failureCounts(digest.failures);
 
   const stop = async () => {
     const { error } = await useKbStore.getState().cancelDigest();
@@ -200,13 +201,21 @@ const Body = ({
       </p>
 
       {digest.failures.length > 0 && (
-        <p role="alert" className="flex flex-wrap items-center gap-2 text-destructive">
-          <AlertTriangle className="h-4 w-4" aria-hidden="true" />
-          {t("kb.digest.failures", { count: digest.failures.length })}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="space-y-1">
+            {content > 0 && (
+              <p role="alert" className="flex items-center gap-2 text-destructive">
+                <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+                {t("kb.digest.failures", { count: content })}
+              </p>
+            )}
+            {waiting > 0 && <p>{t("kb.digest.waitingRetry", { count: waiting })}</p>}
+            {held > 0 && <p className="text-warning">{t("kb.digest.heldEnvironment", { count: held })}</p>}
+          </div>
           <Button size="sm" variant="outline" onClick={onOpenFailures}>
             {t("kb.digest.viewFailures")}
           </Button>
-        </p>
+        </div>
       )}
 
       {digest.next_run_at != null && digest.enabled && (
@@ -301,7 +310,12 @@ const FailuresDialog = ({
           {failures.map((f) => (
             <li key={`${f.source}:${f.session_id}`} className="space-y-1 rounded-md border p-3 text-sm">
               <p className="break-words font-medium">{f.title ?? t("kb.sessions.untitled")}</p>
-              <p className="break-words text-xs text-destructive">
+              {f.kind === "environment" && (
+                <p className={f.held ? "text-warning" : "text-muted-foreground"}>
+                  {t(f.held ? "kb.digest.environmentLimit" : "kb.digest.environmentRetry")}
+                </p>
+              )}
+              <p className={`break-words text-xs ${f.held ? "text-destructive" : "text-muted-foreground"}`}>
                 {t("kb.digest.failureLine", { count: f.attempts, message: f.error ?? "" })}
               </p>
               <Button size="sm" variant="outline" onClick={() => void retry(f)}>

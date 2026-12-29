@@ -556,6 +556,8 @@ export interface KbDigestPaused {
 }
 
 export interface KbDigestFailure {
+  kind: "content" | "environment";
+  held: boolean;
   source: KbSource;
   session_id: string;
   title: string | null;
