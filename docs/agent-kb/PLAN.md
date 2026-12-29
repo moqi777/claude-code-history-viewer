@@ -67,7 +67,8 @@
 | 8 | 旧备份压缩存放 | ✅ P8a（0.6.4）、P8b（0.8.0）已验收，Mac 和 Windows 均已安装，见 `P8a-acceptance.md`、`P8b-acceptance.md` |
 | 10 | 接入 Antigravity | ✅ Mac 0.9.1 已装；Windows 0.9.1 包已验，改为等 0.9.2 一起装，见 `P10-acceptance.md` |
 | 11 | Antigravity 当整理引擎 | ✅ Mac、Windows 均 0.9.2，Windows 整理引擎已切 Antigravity，见 `P11-acceptance.md`、`P11-windows.md` |
-| 12 | Cookie 脱敏补漏 + `--kb-show --tail` | 进行中，`P12-redact-cookie.md` |
+| 12 | Cookie 脱敏补漏 + `--kb-show --tail` | Mac 0.9.3 已装，见 `P12-acceptance.md`；Windows 待做 |
+| 13 | 整理失败分环境/内容两类 | 进行中，`P13-digest-retry.md` |
 | **9** | **团队共享** | 方案稿 `P9-team-sharing.md`，待用户确认后拆 9a–9d |
 
 ### 第 4 期整理规则（已和用户确认，先记在这里）
