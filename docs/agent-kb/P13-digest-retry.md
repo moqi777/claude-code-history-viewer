@@ -34,3 +34,10 @@
 ## 交付
 
 版本 0.9.4。7 项检查全过；Mac 打包；写 `P13-report.md`；推送 `origin/agent-kb` 后**停下**。不装 `/Applications`；真实 `~/AgentKB` 只读；删除命令带变量时用 `"${VAR:?}"` 并先核对路径在临时目录下；不动 `agent-kb-win`；只推 origin；禁止 `git checkout -- .`、`git reset --hard`、目录级 `git add`。
+
+## Windows（和第 12 期一起，装 0.9.4）
+
+Windows 现在是 0.9.2，第 12 期（0.9.3）还没做。这次一起：`agent-kb-win` 快进合并 `origin/agent-kb`（含 P12、P13），按 `P12-redact-cookie.md` 第 5 节做完全部实测，另外加：
+- 隔离库副本按新规则读出两类失败各多少（Windows 上整理引擎是 Antigravity，看有没有 Antigravity 特有的错误被错分）
+- 打 0.9.4 的 NSIS 包，用户已预先批准测完全过直接安装；安装后真实库 cookie 明文条数为 0，首页失败数按新规则显示
+- 记录写进 `docs/agent-kb/P13-windows.md`（P12 部分也写在里面），推送 `origin agent-kb-win`，停下
